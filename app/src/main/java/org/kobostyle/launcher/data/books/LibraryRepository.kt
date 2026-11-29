@@ -237,6 +237,7 @@ class LibraryRepository(
                     val parsed = EpubParser.parse(temp)
                     title = parsed.title?.takeIf { it.isNotBlank() } ?: title
                     author = parsed.author.orEmpty()
+                    dao.saveTopicMetadata(org.kobostyle.launcher.topics.TopicMetadata(id, doc.modified, doc.size, parsed.subjects, parsed.description))
                     parsed.cover?.let { bytes -> covers.epub(bytes)?.let { cover = covers.store(id, it) } }
                 } finally { temp.delete() }
             } else {

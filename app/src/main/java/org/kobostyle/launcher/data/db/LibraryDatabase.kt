@@ -2,6 +2,7 @@ package org.kobostyle.launcher.data.db
 
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
+import org.kobostyle.launcher.topics.*
 
 @Entity(tableName = "books")
 data class Book(
@@ -26,6 +27,18 @@ data class ScanNode(val source: String, val id: String, val uri: String, val nam
 
 @Dao
 abstract class LibraryDao {
+    @Query("SELECT b.identity,b.title,b.author,b.displayName,b.uri,b.documentId,b.mime,b.lastModified,b.size,b.scanStatus,b.lastOpenedAt, COALESCE(m.subjects,'') AS subjects,COALESCE(m.description,'') AS description,COALESCE(m.status,'') AS metadataStatus,COALESCE(r.version,'') AS researchVersion,COALESCE(r.assessment,'') AS researchAssessment,COALESCE(r.sources,'') AS researchSources FROM books b LEFT JOIN topic_metadata m ON b.identity=m.bookId AND b.lastModified=m.modified AND b.size=m.size LEFT JOIN topic_research r ON r.bookId=b.identity AND r.topicId=:topicId WHERE b.identity > :after ORDER BY b.identity LIMIT 250")
+    abstract suspend fun topicRows(after: String, topicId: String = ""): List<TopicRow>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun reserveTopicAttempt(attempt: TopicAttempt): Long
+    @Query("SELECT * FROM topic_shelves WHERE id=:id") abstract suspend fun topicShelf(id: String): TopicShelf?
+    @Query("SELECT * FROM topic_shelves WHERE favorite=1 ORDER BY query,id") abstract suspend fun favoriteTopics(): List<TopicShelf>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopic(shelf: TopicShelf)
+    @Query("SELECT * FROM topic_decisions WHERE topicId=:id") abstract suspend fun topicDecisions(id: String): List<TopicDecision>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopicDecision(decision: TopicDecision)
+    @Query("DELETE FROM topic_decisions WHERE topicId=:topic AND bookId=:book") abstract suspend fun clearTopicDecision(topic: String, book: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopicMetadata(metadata: TopicMetadata)
+    @Query("SELECT * FROM topic_research WHERE topicId=:topic AND bookId=:book") abstract suspend fun topicResearch(topic: String, book: String): TopicResearch?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopicResearch(research: TopicResearch)
     @Query("SELECT * FROM books WHERE identity > :after ORDER BY identity LIMIT 50") abstract suspend fun page(after: String): List<Book>
     @Query("SELECT * FROM catalog_changes ORDER BY identity LIMIT 50") abstract suspend fun changes(): List<CatalogChange>
     @Query("DELETE FROM catalog_changes WHERE identity = :id AND revision = :revision") abstract suspend fun ack(id: String, revision: String)
@@ -65,10 +78,25 @@ abstract class LibraryDao {
     @Query("UPDATE books SET scanStatus = 'unavailable' WHERE sourceUri = :source AND scanToken != :token")
     abstract suspend fun markMissing(source: String, token: String)
 }
-@Database(entities = [Book::class, Source::class, CatalogChange::class, ScanJob::class, ScanNode::class], version = 3, exportSchema = true)
+@Database(entities = [Book::class, Source::class, CatalogChange::class, ScanJob::class, ScanNode::class, TopicShelf::class, TopicDecision::class, TopicMetadata::class, TopicResearch::class, TopicAttempt::class], version = 5, exportSchema = true)
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
     companion object {
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE topic_decisions ADD COLUMN section TEXT NOT NULL DEFAULT 'works'")
+                db.execSQL("ALTER TABLE topic_research ADD COLUMN assessment TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS topic_attempts (topicId TEXT NOT NULL, bookId TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY(topicId,bookId,version))")
+            }
+        }
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS topic_shelves (id TEXT NOT NULL, query TEXT NOT NULL, favorite INTEGER NOT NULL, aiTerms TEXT NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS topic_decisions (topicId TEXT NOT NULL, bookId TEXT NOT NULL, included INTEGER NOT NULL, PRIMARY KEY(topicId,bookId))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS topic_metadata (bookId TEXT NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, subjects TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(bookId))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS topic_research (topicId TEXT NOT NULL, bookId TEXT NOT NULL, version TEXT NOT NULL, title TEXT NOT NULL, answer TEXT NOT NULL, sources TEXT NOT NULL, checkedAt INTEGER NOT NULL, PRIMARY KEY(topicId,bookId))")
+            }
+        }
         private fun tracking(db: androidx.sqlite.db.SupportSQLiteDatabase) {
             for (event in listOf("INSERT", "UPDATE", "DELETE")) {
                 val row = if (event == "DELETE") "old" else "new"
@@ -94,7 +122,7 @@ abstract class LibraryDatabase : RoomDatabase() {
         @Volatile private var instance: LibraryDatabase? = null
         fun get(context: android.content.Context): LibraryDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LibraryDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).addCallback(TRACKING).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).addCallback(TRACKING).build().also { instance = it }
         }
     }
 }

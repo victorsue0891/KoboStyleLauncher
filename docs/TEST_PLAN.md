@@ -1,5 +1,37 @@
 # 測試計畫與驗收紀錄
 
+## 2026-11-29 追加多輪回歸
+
+依使用者要求再測：完整 150 項主機通過，主題 39 項強制重跑兩輪亦通過（共 228 次案例執行）；Leaf2 四項主題驗收加一項免費回放連跑三輪，15 次全部通過。新增部分成功後錯誤停止、執行中模擬斷線恢復、全無來源與書籍版本更新測試；裝置測試增加 50 次通知與 10 次重進。只修改測試，正式 APK 不變；原資料／設定／HOME／真實用量比對不變。命令、每輪時間及範圍限制見 [追加紀錄](TOPIC_RESILIENCE_2026-11-29.md#使用者要求追加多輪測試同日)。
+
+## 2026-11-29 後續：來源不足與錯誤處理
+
+完整建置、147 項主機測試、Lint（0 errors／68 warnings）、4 項 Leaf2 主題驗收及 1 項舊公開結果免費回放通過。混合有／無引用的十筆模擬回應驗證首輪八本、次輪兩本、無引用不升格／不中斷／不重送；固定錯誤碼及解析失敗帳本保留亦通過。本輪無真實 API 呼叫，原資料／設定／HOME 與用量摘要不變。完整命令及限制見 [驗收報告](TOPIC_RESILIENCE_2026-11-29.md)。
+
+## 2026-11-29 後續：主題分區與自動研究
+
+完整建置成功，142 tests／0 failures／0 errors／0 skipped，Lint 0 errors／68 warnings；之後僅調整 AI 傳輸說明，8 項館員 UI 測試重跑成功。四項主題 instrumentation 通過，包括原生 Room／gateway 配合模擬 transport 驗證首輪 8 本、下一輪剩餘兩本、快取及帳本，沒有把模擬請求當真實呼叫。真實館藏一輪另有 2 筆 `ESTIMATED_WEB`：第一本成功保存三個來源與結構化判斷，第二本被證據檢查拒絕而停止，不重試。不是八本真實查證全數成功。完整指令、資料比對與限制見 [最新報告](TOPIC_UNDERSTANDING_2026-11-29.md)。
+
+## 2026-11-29 主題書架 Leaf2 接機
+
+最終主機建置 `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug --console plain` 成功，130 tests／0 failures／0 errors／0 skipped，Lint 0 errors／67 warnings，v2 簽章驗證通過。
+
+裝置：`TopicDeviceAcceptanceTest` 三項、`LibrarianDeviceAcceptanceTest -e openReaders true` 一項（含三本 EPUB／PDF／chooser）、`TopicLiveAcceptanceTest#approvedVocabularyOnce` 與 `#approvedWebOnce` 各一項、`#savedPublicResearchPreviewWithoutNetwork` 一項，均最終通過。兩次付費測試須另行新核准，不能直接當作一般回歸重送；本輪使用者核准已用完。研究回答仍待人工核對，實體鍵與 E Ink 感受未以注入／截圖替代。詳細原命令、修正過程、資料比對、費用估算與限制見 [本輪驗收](TOPIC_DEVICE_2026-11-29.md)。
+
+## 2026-11-27 主題書架與單本網路研究（主機）
+
+```powershell
+. .\scripts\use_local_tools.ps1
+.\gradlew.bat assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug --console plain
+& "$env:ANDROID_HOME\build-tools\35.0.0\apksigner.bat" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+```
+
+最終 `BUILD SUCCESSFUL`（1m 5s），**128 tests／0 failures／0 errors／0 skipped**，Lint **0 errors／67 warnings**；主 APK 與 instrumentation APK 建置成功，主 APK v2 簽章驗證通過。新增 22 項測試，包含完整 20,000 筆館藏、六本分頁、修正／收藏持久化、schema 3→4、EPUB 書目、網路引用／一次工具限制、離線／取消／預算／快取與 Activity 導覽／旋轉。合成 20,000 筆搜尋這次耗時 844 ms，只是主機單次樣本，不代表 Leaf2 P95。
+
+新增 6 個 Lint warnings 為一項程式化 View constructor 與五項 KTX 建議；沒有 error 或以 baseline 隱藏警告。曾遇到既有固定日期測試與 Windows bundled SQLite 重複 classloader 問題，修正測試環境後完整重跑成功，未略過失敗測試。
+
+主 APK SHA-256：`9d9d181b97f0402779d02d1e4aa7373233ce3c63c441cf35d8b043bb239d44e6`。本輪沒有 Leaf2／ADB／真實 API；資料、網路回答及畫面為合成測試，不能宣稱裝置升級或真實 web_search 已成功。完整範圍、原始命令／log 路徑與接機驗收程序見 [主題書架開發紀錄](TOPIC_SHELVES_2026-11-27.md)。
+
 ## 2026-11-26 喵館員造型更新
 
 依使用者提供的新角色圖更換六種表情，新增直向首頁歡迎卡片。`assembleDebug assembleDebugAndroidTest testDebugUnitTest --tests 'org.kobostyle.launcher.librarian.LibrarianUiTest' --tests 'org.kobostyle.launcher.spirits.SpiritUiTest' lintDebug --console plain` 成功；相關 11 項 UI 測試通過，Lint 0 errors／61 warnings，正式 APK 簽章驗證通過。已檢視主機渲染的首頁、推薦、書靈與橫向大字畫面。

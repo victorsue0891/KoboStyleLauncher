@@ -62,7 +62,7 @@ class GatewayTest {
     }
     @Test fun cancellationAndProcessRecoveryKeepReservationsWithoutRetry() = runBlocking {
         val entered = CompletableDeferred<Unit>(); var calls = 0
-        val gateway = OpenAiGateway(db, settings, CuratorTransport { _, _ -> calls++; entered.complete(Unit); awaitCancellation() })
+        val gateway = OpenAiGateway(db, settings, CuratorTransport { _, _ -> calls++; entered.complete(Unit); awaitCancellation() }, today = { LocalDate.of(2026, 11, 25) })
         val job = launch { gateway.send("ask", request, { "fake-key" }, { true }, "cancelled-request") }
         entered.await(); job.cancelAndJoin()
         assertEquals("UNKNOWN_BILLING", db.dao().event("cancelled-request")!!.status)

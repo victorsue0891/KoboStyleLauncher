@@ -34,6 +34,24 @@ class EpubParserTest {
             assertArrayEquals(byteArrayOf(7), EpubParser.parse(it).cover)
         }
     }
+    @Test fun topicMetadataStripsMarkupAndSkipsCoverAndBody() {
+        val opf = """<package xmlns:d='http://purl.org/dc/elements/1.1/'><metadata><d:title>合成書</d:title><d:subject>科幻</d:subject><d:subject>Science Fiction</d:subject><d:description>&lt;p&gt;太空&lt;b&gt;冒險&lt;/b&gt;&lt;/p&gt;</d:description></metadata><manifest><item id='cover' properties='cover-image' href='absent.jpg'/><item href='absent-body.xhtml'/></manifest></package>"""
+        archive(mapOf("META-INF/container.xml" to container, "OPS/package.opf" to opf.toByteArray())) {
+            val metadata = EpubParser.parse(it, includeCover = false)
+            assertEquals("科幻\nScience Fiction", metadata.subjects); assertEquals("太空冒險", metadata.description); assertNull(metadata.cover)
+        }
+    }
+    @Test fun nestedDescriptionAndMetadataLimits() {
+        val subjects = (0..25).joinToString("") { "<subject>主題 $it ${"測試".repeat(45)}</subject>" }
+        val description = (0..1500).joinToString(" ") { "文字$it" }
+        val opf = "<package><metadata>$subjects<description><p>太空 <b>冒險</b></p><p>$description</p></description></metadata></package>"
+        archive(mapOf("META-INF/container.xml" to container, "OPS/package.opf" to opf.toByteArray())) {
+            val metadata = EpubParser.parse(it, includeCover = false)
+            assertTrue(metadata.description.startsWith("太空 冒險")); assertEquals(3000, metadata.description.length)
+            assertTrue(metadata.subjects.length <= 1000); assertTrue(metadata.subjects.lines().size <= 20)
+            assertTrue(metadata.subjects.lines().all { subject -> subject.length <= 80 })
+        }
+    }
     @Test fun rejectsDoctypeAndExternalEntity() {
         val malicious = "<!DOCTYPE container [<!ENTITY xxe SYSTEM 'file:///nonexistent'>]><container>&xxe;</container>"
         archive(mapOf("META-INF/container.xml" to malicious.toByteArray())) { assertThrows(Exception::class.java) { EpubParser.parse(it) } }

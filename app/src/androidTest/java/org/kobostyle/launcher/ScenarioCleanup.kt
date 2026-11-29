@@ -9,7 +9,8 @@ import org.junit.Assert.assertEquals
 /** Finish our Activity directly: BOOX may freeze the separate test package's EmptyActivity. */
 fun <A : Activity> ActivityScenario<A>.finishInApp() {
     if (state != Lifecycle.State.DESTROYED) onActivity { it.finish() }
-    repeat(40) { if (state != Lifecycle.State.DESTROYED) SystemClock.sleep(50) }
+    val deadline = SystemClock.elapsedRealtime() + 10_000
+    while (state != Lifecycle.State.DESTROYED && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
     assertEquals("Acceptance Activity did not finish", Lifecycle.State.DESTROYED, state)
     close()
 }

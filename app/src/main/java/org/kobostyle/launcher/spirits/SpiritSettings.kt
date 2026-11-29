@@ -14,6 +14,18 @@ class SpiritSettings(private val prefs: SharedPreferences) {
     var paidSpirits: Boolean
         get() = prefs.getBoolean("paid_spirits", false)
         set(value) { check(prefs.edit().putBoolean("paid_spirits", value).commit()) }
+    var paidTopics: Boolean
+        get() = prefs.getBoolean("paid_topics", false)
+        set(value) { check(prefs.edit().putBoolean("paid_topics", value).commit()) }
+    var paidTopicWeb: Boolean
+        get() = prefs.getBoolean("paid_topic_web", false)
+        set(value) { check(prefs.edit().putBoolean("paid_topic_web", value).commit()) }
+    var autoTopicWeb: Boolean
+        get() = prefs.getBoolean("auto_topic_web", false)
+        set(value) { check(prefs.edit().putBoolean("auto_topic_web", value).commit()) }
+    var webToolMicros: Long
+        get() = prefs.getLong("web_tool_micros", org.kobostyle.launcher.topics.TopicWeb.DEFAULT_TOOL_MICROS)
+        set(value) { require(value in 1..1_000_000); check(prefs.edit().putLong("web_tool_micros", value).commit()) }
     fun budget() = Budget(prefs.getLong("daily", 1_000_000), prefs.getLong("monthly", 5_000_000), prefs.getLong("single", 50_000))
     fun saveBudget(value: Budget) {
         require(value.daily in 1..100_000_000 && value.monthly in 1..1_000_000_000 && value.single in 1..value.daily)

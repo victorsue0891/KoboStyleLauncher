@@ -4,11 +4,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 import org.kobostyle.launcher.librarian.*
+import org.kobostyle.launcher.topics.TopicWeb
 import java.time.LocalDate
 import java.util.UUID
 
 data class CostPreview(val action: String, val model: String, val estimatedInput: Int, val maxOutput: Int,
-    val estimatedMicros: Long, val priceDate: String)
+    val estimatedMicros: Long, val priceDate: String, val toolMicros: Long = 0, val disclosure: String = "")
 class GateFailure(val reason: String) : Exception(reason)
 
 /** Single process-wide paid lane, shared by legacy recommendations and spirit requests. */
@@ -19,9 +20,15 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
     private var recovered = false
     private var active: Job? = null
     fun stop() { settings.stopped = true; active?.cancel() }
+    private fun allowed(action: String) = settings.enabled && when (action) {
+        "recommend" -> true
+        "topic" -> settings.paidTopics
+        "topic_web" -> settings.paidTopicWeb
+        else -> settings.paidSpirits
+    }
     suspend fun send(action: String, body: String, key: () -> String?, confirm: suspend (CostPreview) -> Boolean,
         requestId: String = UUID.randomUUID().toString()): WireResponse {
-        require(action in setOf("recommend", "ask", "refine"))
+        require(action in setOf("recommend", "ask", "refine", "topic", "topic_web"))
         if (settings.stopped) throw GateFailure("stopped")
         if (!lane.tryLock()) throw GateFailure("busy")
         var reserved: UsageEvent? = null
@@ -30,16 +37,28 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
             if (settings.stopped) throw GateFailure("stopped")
             // Turning V4 off preserves V3 opt-in. The emergency stop and lane still apply.
             if (!settings.enabled && action == "recommend") return transport.post(key() ?: throw GateFailure("no_key"), body)
-            if (!settings.enabled || (action != "recommend" && !settings.paidSpirits)) throw GateFailure("disabled")
+            if (!allowed(action)) throw GateFailure("disabled")
             if (!recovered) { db.dao().recoverReservations(); recovered = true }
             val request = JSONObject(body)
             val model = request.getString("model")
             val price = settings.price(model) ?: throw GateFailure("unknown_price")
             val bytes = body.toByteArray(Charsets.UTF_8).size
             val maxOutput = request.getInt("max_output_tokens")
-            if (bytes !in 1..40_000 || maxOutput !in 1..1800 || (action != "recommend" && maxOutput > 300)) throw GateFailure("input_limit")
+            val web = action == "topic_web"
+            val toolFee = if (web) settings.webToolMicros else 0L
+            if (bytes !in 1..40_000 || maxOutput !in 1..1800 || (action !in setOf("recommend", "topic_web") && maxOutput > 300) || (web && maxOutput > 900)) throw GateFailure("input_limit")
+            if (web) {
+                val tools = request.optJSONArray("tools") ?: throw GateFailure("input_limit")
+                if (model != TopicWeb.MODEL || request.optInt("max_tool_calls") != 1 || tools.length() != 1 ||
+                    tools.getJSONObject(0).optString("type") != "web_search" || request.optString("tool_choice") != "required") throw GateFailure("input_limit")
+            } else if (request.has("tools")) throw GateFailure("input_limit")
             // Conservative byte estimate including JSON overhead, not an exact tokenizer or bill.
-            val estimate = CostPreview(action, model, bytes, maxOutput, price.cost(bytes, maxOutput), price.date)
+            val estimateInput = bytes + if (web) TopicWeb.CONTENT_TOKENS else 0
+            val disclosure = if (web) {
+                val data = JSONObject(request.getString("input"))
+                "主題：${data.getString("topic")}\n書名：${data.getString("title")}\n作者：${data.getString("author")}\n以上資料會傳送給 OpenAI 及其搜尋服務；不傳正文、檔案路徑或其他館藏。"
+            } else if (action == "topic") "只傳你輸入的主題，不傳館藏或正文。" else "推薦只傳候選書目；書靈只傳這本書的已允許片段及問題。"
+            val estimate = CostPreview(action, model, estimateInput, maxOutput, price.cost(estimateInput, maxOutput) + toolFee, price.date, toolFee, disclosure)
             fun limits() = settings.budget()
             suspend fun checkBudget() {
                 val day = today().toString(); val month = day.take(7); val budget = limits()
@@ -52,7 +71,7 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
             checkBudget()
             if (!confirm(estimate)) throw GateFailure("cancelled")
             currentCoroutineContext().ensureActive()
-            if (settings.stopped || !settings.enabled || (action != "recommend" && !settings.paidSpirits) || settings.price(model) != price) throw GateFailure("settings_changed")
+            if (settings.stopped || !allowed(action) || settings.price(model) != price || (web && settings.webToolMicros != toolFee)) throw GateFailure("settings_changed")
             val credential = key() ?: throw GateFailure("no_key")
             db.transaction {
                 checkBudget()
@@ -69,7 +88,9 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
             val output = usage?.opt("output_tokens") as? Number
             val valid = input != null && output != null && input.toDouble() == input.toInt().toDouble() && output.toDouble() == output.toInt().toDouble() && input.toInt() in 0..1_000_000 && output.toInt() in 0..100_000
             val original = checkNotNull(reserved)
-            db.dao().updateUsage(if (valid) original.copy(status = "SUCCESS", inputTokens = input!!.toInt(), outputTokens = output!!.toInt(),
+            db.dao().updateUsage(if (web && valid) original.copy(status = "ESTIMATED_WEB", inputTokens = input!!.toInt(), outputTokens = output!!.toInt(),
+                chargedMicros = maxOf(estimate.estimatedMicros, price.cost(input.toInt() + TopicWeb.CONTENT_TOKENS, output.toInt()) + toolFee))
+                else if (valid) original.copy(status = "SUCCESS", inputTokens = input!!.toInt(), outputTokens = output!!.toInt(),
                 chargedMicros = price.cost(input.toInt(), output.toInt())) else original.copy(status = "UNKNOWN_BILLING"))
             reserved = null
             return response

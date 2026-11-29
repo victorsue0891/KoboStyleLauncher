@@ -12,7 +12,7 @@ import org.kobostyle.launcher.data.books.BookFilename
 
 /** One stable page, one static cat, at most four conversational choices. No timed redraws. */
 class LibrarianPanel(context: Context, private val action: (DialogueAction, String) -> Unit, private val settings: () -> Unit,
-    private val spirits: (() -> Unit)? = null) : ScrollView(context) {
+    private val spirits: (() -> Unit)? = null, private val topics: (() -> Unit)? = null) : ScrollView(context) {
     private val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var lastState: DialogueState? = null
     private var lastConfig: AiConfig? = null
@@ -75,7 +75,7 @@ class LibrarianPanel(context: Context, private val action: (DialogueAction, Stri
             "openai" -> "OpenAI 推薦 · 只使用候選書目"
             "cache" -> "AI 快取 · 翻頁不再發送請求"
             "offline" -> "離線選書 · 依書目與開啟紀錄"
-            else -> if (config.enabled) "AI 已啟用 · 只在你要求推薦時傳送候選書目" else "離線模式 · 不需 API Key，也能選書"
+            else -> if (config.enabled) "選書 AI 已啟用 · 主題研究另依自動研究設定執行" else "離線模式 · 不需 API Key，也能選書"
         }
         body.addView(text(mode, 14f))
         if (state.stage in setOf(DialogueStage.CARDS, DialogueStage.DETAIL, DialogueStage.CONFIRM)) {
@@ -97,7 +97,9 @@ class LibrarianPanel(context: Context, private val action: (DialogueAction, Stri
             choices.addView(button(label) { action(kind, value) }.apply { isEnabled = enabled }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         when (state.stage) {
-            DialogueStage.WELCOME -> { option("陪我選一本", DialogueAction.CHOOSE); option("我想自己說", DialogueAction.TEXT); option("逛逛主題書展", DialogueAction.THEMES); option("回到書庫", DialogueAction.LIBRARY) }
+            DialogueStage.WELCOME -> { option("陪我選一本", DialogueAction.CHOOSE); option("我想自己說", DialogueAction.TEXT)
+                if (topics == null) option("逛逛主題書展", DialogueAction.THEMES) else choices.addView(button("主題書架") { topics.invoke() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                option("回到書庫", DialogueAction.LIBRARY) }
             DialogueStage.MOOD -> { option("輕鬆一下", DialogueAction.MOOD, "relax"); option("學點新知", DialogueAction.MOOD, "learn"); option("深入想想", DialogueAction.MOOD, "deep"); option("給我驚喜", DialogueAction.MOOD, "surprise") }
             DialogueStage.DURATION -> listOf(15, 30, 60).forEach { option("$it 分鐘", DialogueAction.DURATION, it.toString()) }
             DialogueStage.PREFERENCE -> { option("優先尚未從書房開啟", DialogueAction.PREFERENCE, "yes"); option("都可以，也想重溫好書", DialogueAction.PREFERENCE, "no") }

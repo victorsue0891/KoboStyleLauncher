@@ -38,6 +38,7 @@ import org.kobostyle.launcher.reader.NeoReaderBridge
 import org.kobostyle.launcher.platform.HomeRoleHelper
 import org.kobostyle.launcher.librarian.*
 import org.kobostyle.launcher.spirits.*
+import org.kobostyle.launcher.topics.*
 import java.text.DateFormat
 import java.util.Date
 
@@ -60,6 +61,22 @@ open class MainActivity : ComponentActivity() {
     private val librarian: LibrarianViewModel by viewModels { librarianModelFactory() }
     private lateinit var librarianPanel: LibrarianPanel
     private lateinit var spiritPanel: SpiritPanel
+    private lateinit var topicPanel: TopicPanel
+    private val topics: TopicViewModel by viewModels {
+        object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                val repository = TopicRepository(model.repository.dao)
+                val app = application
+                val network = app.getSystemService(ConnectivityManager::class.java)
+                val service = TopicAiService(AiPreferences(app.getSharedPreferences("librarian_ai", MODE_PRIVATE)),
+                    AndroidKeyVault(app), v4.settings, v4.gateway, {
+                        network.getNetworkCapabilities(network.activeNetwork)?.let { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } == true
+                    }, v4::confirm)
+                return TopicViewModel(repository, { progress -> repository.enrich(app, progress) }, service::expand, service::research,
+                    service::autoReady, service::automaticResearch) as T
+            }
+        }
+    }
     private val spirit: SpiritViewModel by viewModels {
         object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
@@ -187,10 +204,12 @@ open class MainActivity : ComponentActivity() {
         librarianPanel = LibrarianPanel(this, ::librarianAction, ::showLibrarianSettings, if (!v4.settings.enabled) null else {
             { val book = librarian.state.value.card?.book?.takeIf { librarian.state.value.stage == DialogueStage.DETAIL }
                 if (book != null) showSpirit(book.identity) else { navigate("library"); choosingSpirit = true; renderList() } }
-        }).apply { visibility = View.GONE }
+        }, { navigate("topics"); topics.enter() }).apply { visibility = View.GONE }
         content.addView(librarianPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         spiritPanel = SpiritPanel(this, ::spiritAction).apply { visibility = View.GONE }
         content.addView(spiritPanel, LinearLayout.LayoutParams(-1, 0, 1f))
+        topicPanel = TopicPanel(this, lifecycleScope, ::topicAction).apply { visibility = View.GONE }
+        content.addView(topicPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         content.addView(rule())
         val bottom = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(2)) }
         val tabs = listOf(Triple("home", R.string.home, ReaderIcon.Kind.HOME), Triple("library", R.string.library, ReaderIcon.Kind.BOOKS), Triple("librarian", R.string.librarian, ReaderIcon.Kind.CAT), Triple("settings", R.string.settings, ReaderIcon.Kind.MORE))
@@ -217,6 +236,7 @@ open class MainActivity : ComponentActivity() {
         homeRole.rememberOriginal()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (page == "topics") { if (!topics.back()) navigate("librarian"); return }
                 if (page == "spirit") { navigate("librarian"); return }
                 if (page == "apps") { navigate("settings"); return }
                 if (page == "librarian") {
@@ -239,10 +259,15 @@ open class MainActivity : ComponentActivity() {
                 if (v4.settings.enabled) launch { model.repository.dao.observeChanges().debounce(500).collect { renderList() } }
                 if (v4.settings.enabled) launch { spirit.state.collect { if (page == "spirit") spiritPanel.render(it) } }
                 launch { librarian.state.collect { if (page == "librarian") librarianPanel.render(it, librarian.preferences.config()) } }
+                launch { topics.state.collect { if (page == "topics") topicPanel.render(it) } }
                 launch { combine(model.progress, model.message, model.sources) { p, m, s -> Triple(p, m, s) }.collect { updateScanStatus() } }
             }
         }
         if (page == "spirit") selectedSpiritId?.let { spirit.select(it) }
+        if (page == "topics" && topics.state.value.shelf == null) topics.enter(savedInstanceState?.getString("topicQuery"),
+            savedInstanceState?.getInt("topicOffset") ?: 0, savedInstanceState?.getBoolean("topicConfirmed") ?: false,
+            savedInstanceState?.getBoolean("topicRelated") ?: true, savedInstanceState?.getString("topicSort") ?: "relevance",
+            savedInstanceState?.getString("topicSection") ?: "all")
     }
     private fun columns(): Int {
         val width = resources.configuration.screenWidthDp / resources.configuration.fontScale.coerceAtLeast(1f)
@@ -254,6 +279,7 @@ open class MainActivity : ComponentActivity() {
         }
     }
     private fun navigate(destination: String, recent: Boolean = false, query: String = "", category: String? = null, author: String? = null) {
+        if (page == "topics" && destination != "topics") topics.cancel()
         if (page == "spirit" && destination != "spirit") { spirit.cancel(); importJob?.cancel() }
         if (page == "librarian" && destination != "librarian") librarian.leavePage()
         page = destination; recentOnly = recent; searchText = query
@@ -268,8 +294,28 @@ open class MainActivity : ComponentActivity() {
         page == "categories" -> { navigate("home"); true }
         else -> false
     }
-    override fun onResume() { super.onResume(); updateStatus(); model.refresh() }
+    private val topicNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: android.net.Network, capabilities: NetworkCapabilities) {
+            runOnUiThread {
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && page == "topics") {
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) topics.online()
+                    else if (topics.state.value.autoRunning) topics.cancel()
+                }
+            }
+        }
+        override fun onLost(network: android.net.Network) { runOnUiThread {
+            if (page == "topics" && topics.state.value.autoRunning) topics.cancel()
+        } }
+    }
+    private var topicNetworkRegistered = false
+    override fun onStart() {
+        super.onStart()
+        topicNetworkRegistered = runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(topicNetworkCallback); true }.getOrDefault(false)
+    }
+    override fun onResume() { super.onResume(); updateStatus(); model.refresh(); if (page == "topics" && topics.state.value.shelf != null) topics.refresh() }
     override fun onStop() {
+        if (topicNetworkRegistered) { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(topicNetworkCallback) }; topicNetworkRegistered = false }
+        if (!isChangingConfigurations && page == "topics") topics.cancel()
         if (!isChangingConfigurations && page == "spirit") spirit.cancel()
         if (!isChangingConfigurations && page == "librarian") librarian.leavePage()
         super.onStop()
@@ -282,11 +328,12 @@ open class MainActivity : ComponentActivity() {
     protected open fun handleContentKey(event: KeyEvent): Boolean {
         val standard = event.keyCode == KeyEvent.KEYCODE_PAGE_UP || event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN
         val volume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (page in listOf("home", "library", "categories", "authors", "librarian", "spirit") && (standard || (volumePaging && volume)) && ::list.isInitialized) {
+        if (page in listOf("home", "library", "categories", "authors", "librarian", "spirit", "topics") && (standard || (volumePaging && volume)) && ::list.isInitialized) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 var direction = if (event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
                 if (!standard && reversePaging) direction = -direction
-                if (page == "spirit") spiritPanel.scrollBy(0, direction * (spiritPanel.height * .9f).toInt())
+                if (page == "topics") topicPanel.turn(direction)
+                else if (page == "spirit") spiritPanel.scrollBy(0, direction * (spiritPanel.height * .9f).toInt())
                 else if (page == "librarian") {
                     if (librarian.state.value.stage == DialogueStage.CARDS && librarian.state.value.card != null)
                         librarianAction(if (direction > 0) DialogueAction.NEXT else DialogueAction.PREVIOUS, "")
@@ -298,6 +345,11 @@ open class MainActivity : ComponentActivity() {
         return false
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        if (page == "topics") topics.state.value.let {
+            outState.putString("topicQuery", it.shelf?.query); outState.putInt("topicOffset", it.offset)
+            outState.putBoolean("topicConfirmed", it.confirmed); outState.putBoolean("topicRelated", it.related); outState.putString("topicSort", it.sort)
+            outState.putString("topicSection", it.section)
+        }
         outState.putString("spiritBook", selectedSpiritId); outState.putString("packBook", pendingPackBook)
         outState.putBoolean("choosingSpirit", choosingSpirit)
         outState.putInt("catalogOffset", catalogOffset)
@@ -343,7 +395,8 @@ open class MainActivity : ComponentActivity() {
         scanButton.isEnabled = !p.running; scanButton.imageAlpha = if (p.running) 100 else 255
     }
     private fun render() {
-        list.visibility = if (page in setOf("librarian", "spirit")) View.GONE else View.VISIBLE
+        list.visibility = if (page in setOf("librarian", "spirit", "topics")) View.GONE else View.VISIBLE
+        topicPanel.visibility = if (page == "topics") View.VISIBLE else View.GONE
         librarianPanel.visibility = if (page == "librarian") View.VISIBLE else View.GONE
         spiritPanel.visibility = if (page == "spirit") View.VISIBLE else View.GONE
         grid.spanCount = if (page == "categories") if (resources.configuration.screenWidthDp / resources.configuration.fontScale >= 360) 2 else 1 else columns()
@@ -362,7 +415,7 @@ open class MainActivity : ComponentActivity() {
             libraryActions.forEach { actions.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) }) }
         }
         navigation.forEach { (key, tab) ->
-            val selected = key == page || (key == "librarian" && page == "spirit") || (key == "library" && page in listOf("categories", "authors")) || (key == "settings" && page == "apps")
+            val selected = key == page || (key == "librarian" && page in setOf("spirit", "topics")) || (key == "library" && page in listOf("categories", "authors")) || (key == "settings" && page == "apps")
             tab.isSelected = selected; tab.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
             tab.setCompoundDrawablesWithIntrinsicBounds(null, ReaderIcon(tab.tag as ReaderIcon.Kind, resources.displayMetrics.density, selected), null, null)
             tab.background = null
@@ -370,6 +423,7 @@ open class MainActivity : ComponentActivity() {
         updateScanStatus(); renderList()
     }
     private fun showSearch() {
+        if (page == "topics") { topicEntry(false); return }
         val authors = page == "authors"
         val input = EditText(this).apply { id = R.id.search_input; setSingleLine(true); hint = getString(if (authors) R.string.search_authors else R.string.search_hint); setText(if (authors) authorQuery else searchText) }
         AlertDialog.Builder(this).setTitle(if (authors) R.string.search_authors else R.string.search_books).setView(input)
@@ -390,6 +444,7 @@ open class MainActivity : ComponentActivity() {
         try { picker.launch(intent) } catch (_: ActivityNotFoundException) { toast(R.string.source_error) }
     }
     private fun renderList() {
+        if (page == "topics") { topicPanel.render(topics.state.value); return }
         if (page == "spirit") { spiritPanel.render(spirit.state.value); return }
         if (page == "librarian") { librarianPanel.render(librarian.state.value, librarian.preferences.config()); return }
         if (v4.settings.enabled && page in setOf("home", "library", "categories", "authors")) { renderPagedCatalog(); return }
@@ -515,6 +570,80 @@ open class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { list.adapter = TextAdapter(listOf("暫時無法讀取分頁索引；原書仍保留。" to null, "重試" to { renderList() })) }
             finally { loading.cancel() }
+        }
+    }
+    private fun topicEntry(adding: Boolean) {
+        val input = EditText(this).apply {
+            id = R.id.search_input; setSingleLine(true)
+            hint = if (adding) "輸入書名或作者" else "例如：價值投資、科幻小說"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(if (adding) "補入漏掉的書" else "想找什麼主題？").setView(input)
+            .setNegativeButton("取消", null).setPositiveButton("搜尋", null).create()
+        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                val raw = input.text.toString().trim()
+                val value = if (adding) raw.also { TopicRules.query(it) } else TopicRules.query(raw)
+                if (adding) topics.add(value) else topics.enter(value)
+                dialog.dismiss()
+            } catch (_: IllegalArgumentException) { input.error = "請輸入 1–80 字的主題、書名或作者" }
+        } }; dialog.show()
+    }
+    private fun topicAction(action: String, value: String) {
+        when (action) {
+            "back" -> if (!topics.back()) navigate("librarian")
+            "query" -> topicEntry(false)
+            "select" -> topics.enter(value)
+            "add" -> topicEntry(true)
+            "cancel" -> topics.stopAndRefresh()
+            "refresh" -> topics.refresh()
+            "favorite" -> topics.favorite()
+            "confirmed" -> topics.filter(confirmed = !topics.state.value.confirmed)
+            "section" -> topics.filter(section = value)
+            "related" -> topics.filter(related = !topics.state.value.related)
+            "sort" -> AlertDialog.Builder(this).setTitle("書架排序").setItems(arrayOf("相關程度", "書名", "上次開啟")) { _, index -> topics.filter(sort = listOf("relevance", "title", "opened")[index]) }.show()
+            "excluded" -> topics.excluded()
+            "next" -> topics.next(1)
+            "previous" -> topics.next(-1)
+            "expand" -> topics.expand()
+            "clear_ai" -> topics.clearAi()
+            "close_research" -> topics.closeResearch()
+            "research_again" -> topics.state.value.research?.let { topics.research(it.bookId, true) }
+            "include_research" -> topics.state.value.research?.let { topics.correct(it.bookId, true) }
+            "context_research" -> topics.state.value.research?.let { topics.correct(it.bookId, true, "context") }
+            "uncertain_research" -> topics.state.value.research?.let { topics.correct(it.bookId, true, "uncertain") }
+            "exclude_research" -> topics.state.value.research?.let { topics.correct(it.bookId, false) }
+            "source" -> if (TopicWeb.safeUrl(value)) safeStart(Intent(Intent.ACTION_VIEW, Uri.parse(value)))
+            "settings" -> SpiritDialogs.settings(this, v4, librarian.preferences.config().model) {
+                librarian.clearSessionAndCache()
+                viewModelStore.clear(); recreate()
+            }
+            "manage" -> {
+                val state = topics.state.value
+                val options = listOf(
+                    (if (state.confirmed) "顯示全部線索" else "只看我確認的") to "confirmed",
+                    (if (state.related) "只看直接線索" else "包含可能相關") to "related",
+                    "重新整理館藏結果" to "refresh", "補充 EPUB 書目" to "enrich", "已排除的書" to "excluded",
+                    "AI 延伸主題" to "expand", "清除 AI 延伸詞" to "clear_ai", "AI／費用設定" to "settings")
+                AlertDialog.Builder(this).setTitle("整理主題書架").setItems(options.map { it.first }.toTypedArray()) { _, index -> topicAction(options[index].second, "") }.show()
+            }
+            "enrich" -> AlertDialog.Builder(this).setTitle("補充 EPUB 主題與簡介")
+                .setMessage("從已授權館藏整理最多 20 本 EPUB 的主題與簡介。會暫存 EPUB 以開啟壓縮檔，完成後刪除暫存；不解析或保存正文、不上傳、不收費。可取消並於下次繼續。PDF 暫以書名與人工分類為主。")
+                .setNegativeButton("取消", null).setPositiveButton("開始整理") { _, _ -> topics.enrich() }.show()
+            "book" -> topics.state.value.cards.firstOrNull { it.book.identity == value }?.let { card ->
+                val labels = arrayOf("開始閱讀", "我確認屬於這個主題", "不屬於這個主題", "恢復自動分類", "網路研究／查看已保存的來源", "改放延伸閱讀", "保留待確認")
+                AlertDialog.Builder(this).setTitle(card.hit.title + "\n" + card.hit.reason).setItems(labels) { _, which ->
+                    when (which) {
+                        0 -> open(card.book, false) { page == "topics" }
+                        1 -> topics.correct(value, true)
+                        2 -> topics.correct(value, false)
+                        3 -> topics.correct(value, null)
+                        4 -> topics.research(value)
+                        5 -> topics.correct(value, true, "context")
+                        6 -> topics.correct(value, true, "uncertain")
+                    }
+                }.show()
+            }
         }
     }
     private fun librarianAction(action: DialogueAction, value: String) {

@@ -142,6 +142,7 @@ class LibrarianDeviceAcceptanceTest {
                 // Procedure must be shown to the user before explicitly enabling this argument.
                 for (index in 0..2) {
                     if (index > 0) { press("返回"); press("返回"); press("下一本"); press("看看這本"); press("就讀這本") }
+                    if (InstrumentationRegistry.getArguments().getString("chooserOnly") == "true" && index < 2) continue
                     val card = model.state.value.card!!.book
                     val handlers = ReaderResolver(context).discover(Uri.parse(card.uri), card.mime)
                     assertEquals("Expected a single verified handler for synthetic fixture", 1, handlers.size)
@@ -163,14 +164,21 @@ class LibrarianDeviceAcceptanceTest {
                             return text.length >= 4 && handler.label.startsWith(text)
                         }
                         await("Chooser label") { automation.rootInActiveWindow?.let(::nodes)?.any(::matches) == true }
+                        SystemClock.sleep(1000) // Wait for OEM popup placement before reading screen coordinates.
                         // The OEM chooser truncates labels and may ignore accessibility ACTION_CLICK.
-                        tap(nodes(automation.rootInActiveWindow).first(::matches))
+                        val label = nodes(automation.rootInActiveWindow).first(::matches)
+                        // Some BOOX builds only respond on the icon above the truncated label.
+                        val group = label.parent
+                        val icon = group?.let(::nodes)?.singleOrNull { it.className?.toString() == "android.widget.ImageView" }
+                        fun location(node: AccessibilityNodeInfo?) = node?.let { "${it.className}:${android.graphics.Rect().also(it::getBoundsInScreen)}" } ?: "none"
+                        report("CAT_CHOOSER label=${location(label)} parent=${location(group)} icon=${location(icon)}")
+                        tap(icon ?: label)
                     } else press("開始閱讀")
                     await("Reader foreground") { automation.rootInActiveWindow?.packageName?.toString() == handler.component.packageName }
                     SystemClock.sleep(8000)
-                    // This previously exercised two-page PDF resumes on page 2. Move back within
-                    // the synthetic fixture before testing next-page, avoiding the OEM end-of-book overlay.
-                    if (card.mime == "application/pdf") { key(KeyEvent.KEYCODE_PAGE_UP); SystemClock.sleep(700) }
+                    // Either format can resume at its final page. Move back before testing next-page,
+                    // so an OEM end-of-book screen is not mistaken for ordinary page navigation.
+                    key(KeyEvent.KEYCODE_PAGE_UP); SystemClock.sleep(700)
                     shot("reader-$index-before")
                     key(KeyEvent.KEYCODE_PAGE_DOWN)
                     SystemClock.sleep(700); shot("reader-$index-after")
@@ -180,7 +188,10 @@ class LibrarianDeviceAcceptanceTest {
                     var backPresses = 1
                     // BOOX can return from a chooser-opened document to its reader task first.
                     // Record this route explicitly; do not change the reader or HOME settings.
-                    if (!launcherHasFocus() && automation.rootInActiveWindow?.packageName?.toString() == handler.component.packageName) {
+                    val returnWindow = automation.rootInActiveWindow
+                    val chooserStillVisible = returnWindow?.let(::nodes)?.any { it.text?.toString() == context.getString(R.string.chooser) } == true
+                    if (!launcherHasFocus() && (returnWindow?.packageName?.toString() == handler.component.packageName || chooserStillVisible)) {
+                        report("CAT_RETURN readerTaskOrChooser=true chooserVisible=$chooserStillVisible extraBack=true")
                         shot("reader-$index-back-intermediate"); key(KeyEvent.KEYCODE_BACK); backPresses++
                     }
                     await("Return to launcher focus") { launcherHasFocus() }
@@ -195,6 +206,7 @@ class LibrarianDeviceAcceptanceTest {
             model.leavePage()
             try {
                 scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+                SystemClock.sleep(1000) // Let an OEM orientation recreation settle before finishing its current instance.
                 scenario.finishInApp()
             } catch (cleanup: Throwable) { if (failure != null) failure.addSuppressed(cleanup) else throw cleanup }
             AcceptanceActivity.repository = null; AcceptanceActivity.librarianFactory = null; AcceptanceActivity.testFontScale = 1f

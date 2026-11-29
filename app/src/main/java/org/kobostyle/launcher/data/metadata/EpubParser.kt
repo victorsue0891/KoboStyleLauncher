@@ -7,7 +7,7 @@ import java.io.InputStream
 import java.net.URI
 import java.util.zip.ZipFile
 
-data class EpubMetadata(val title: String?, val author: String?, val cover: ByteArray?)
+data class EpubMetadata(val title: String?, val author: String?, val cover: ByteArray?, val subjects: String = "", val description: String = "")
 
 object EpubParser {
     const val MAX_ARCHIVE = 128L * 1024 * 1024
@@ -57,6 +57,8 @@ object EpubParser {
                 XmlPullParser.END_TAG -> {
                     val entry = stack.removeLast()
                     elements += Element(entry.name, entry.attrs, entry.text.toString().trim())
+                    // OPF descriptions may contain nested XHTML rather than escaped markup.
+                    if (stack.any { it.name == "description" }) stack.lastOrNull()?.text?.append(' ')?.append(entry.text)
                 }
             }
         }
@@ -80,7 +82,7 @@ object EpubParser {
             require(size <= 4L * 1024 * 1024 && offset + size == file.length() - tail.size + end) { "Invalid or oversized central directory" }
         }
     }
-    fun parse(file: File): EpubMetadata {
+    fun parse(file: File, includeCover: Boolean = true): EpubMetadata {
         checkDirectory(file)
         return ZipFile(file).use { zip ->
         val names = hashSetOf<String>()
@@ -105,8 +107,11 @@ object EpubParser {
         val opf = xml(entry(packagePath, MAX_XML))
         val legacyId = opf.firstOrNull { it.name == "meta" && it.attrs["name"] == "cover" }?.attrs?.get("content")
         val coverItem = opf.firstOrNull { it.name == "item" && (it.attrs["properties"].orEmpty().split(Regex("\\s+")).contains("cover-image") || (legacyId != null && it.attrs["id"] == legacyId)) }
-        val cover = coverItem?.attrs?.get("href")?.let { entry(resolvePath(packagePath, it), MAX_COVER) }
-        EpubMetadata(opf.firstOrNull { it.name == "title" }?.text?.take(500), opf.firstOrNull { it.name == "creator" }?.text?.take(500), cover)
+        val cover = if (includeCover) coverItem?.attrs?.get("href")?.let { entry(resolvePath(packagePath, it), MAX_COVER) } else null
+        fun plain(value: String) = android.text.Html.fromHtml(value.take(12000), android.text.Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
+        EpubMetadata(opf.firstOrNull { it.name == "title" }?.text?.take(500), opf.firstOrNull { it.name == "creator" }?.text?.take(500), cover,
+            opf.filter { it.name == "subject" }.take(20).joinToString("\n") { plain(it.text).take(80) }.take(1000),
+            plain(opf.firstOrNull { it.name == "description" }?.text.orEmpty()).take(3000))
         }
     }
 }

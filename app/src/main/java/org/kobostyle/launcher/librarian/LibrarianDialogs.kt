@@ -52,7 +52,7 @@ object LibrarianDialogs {
         val config = model.preferences.config()
         val enable = CheckBox(activity).apply { text = "啟用 OpenAI 選書"; isChecked = config.enabled }
         body.addView(enable)
-        body.addView(label(activity, "AI 預設關閉。啟用後，只在你要求推薦時，把最多 20 本候選書名、作者、類別及當次需求傳給 OpenAI；不傳書籍全文、檔案路徑或閱讀筆記。"))
+        body.addView(label(activity, "AI 預設關閉。選書推薦會把最多 20 本候選書名、作者、類別及當次需求傳給 OpenAI；不傳書籍全文、檔案路徑或閱讀筆記。另在書靈與費用設定開啟自動研究後，進入主題書架有網路時會自動查證最多 8 本書目，不逐本詢問。"))
         val credentials = box(activity)
         val key = EditText(activity).apply {
             id = R.id.librarian_api_key
