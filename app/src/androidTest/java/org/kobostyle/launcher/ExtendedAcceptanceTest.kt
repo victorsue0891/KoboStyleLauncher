@@ -49,6 +49,11 @@ class ExtendedAcceptanceTest {
                 try {
                     scenario.onActivity { a ->
                         children(a.findViewById(android.R.id.content)).filterIsInstance<Button>()
+                            .single { it.text == a.getString(R.string.settings) }.performClick()
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { a ->
+                        children(a.findViewById(android.R.id.content)).filterIsInstance<Button>()
                             .single { it.text == a.getString(R.string.library) }.performClick()
                     }
                     var count = 0

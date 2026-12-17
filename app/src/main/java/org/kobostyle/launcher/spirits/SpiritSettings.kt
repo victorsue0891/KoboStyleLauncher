@@ -23,6 +23,12 @@ class SpiritSettings(private val prefs: SharedPreferences) {
     var autoTopicWeb: Boolean
         get() = prefs.getBoolean("auto_topic_web", false)
         set(value) { check(prefs.edit().putBoolean("auto_topic_web", value).commit()) }
+    var autoFind: Boolean
+        get() = prefs.getBoolean("auto_find", false)
+        set(value) { check(prefs.edit().putBoolean("auto_find", value).commit()) }
+    var weeklyCuration: Boolean
+        get() = prefs.getBoolean("weekly_curation", false)
+        set(value) { check(prefs.edit().putBoolean("weekly_curation", value).commit()) }
     var webToolMicros: Long
         get() = prefs.getLong("web_tool_micros", org.kobostyle.launcher.topics.TopicWeb.DEFAULT_TOOL_MICROS)
         set(value) { require(value in 1..1_000_000); check(prefs.edit().putLong("web_tool_micros", value).commit()) }

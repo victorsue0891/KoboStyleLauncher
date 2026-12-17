@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.first
 import org.kobostyle.launcher.data.books.LibraryRepository
 import org.kobostyle.launcher.data.db.Book
 
+internal fun ConnectivityManager.hasValidatedInternet(): Boolean = runCatching {
+    val caps = getNetworkCapabilities(activeNetwork) ?: return false
+    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}.getOrDefault(false)
+
 class LibrarianViewModel(
     private val repository: LibraryRepository,
     val preferences: AiPreferences,
@@ -27,6 +33,7 @@ class LibrarianViewModel(
     private var generation = 0L
     private var work: Job? = null
     fun hasKey() = vault.exists()
+    suspend fun canRead(book: Book) = readable(book)
     fun dispatch(action: DialogueAction, value: String = ""): DialogueEffect? {
         val transition = DialogueMachine.reduce(state.value, action, value)
         mutableState.value = transition.state
@@ -97,7 +104,7 @@ class LibrarianViewModel(
                 runtime.gateway.send("recommend", body, { key }, confirm)
             }, {
                 val network = application.getSystemService(ConnectivityManager::class.java)
-                network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                network.hasValidatedInternet()
             }, retryTransient = false)
             val catalog = org.kobostyle.launcher.spirits.PagedCatalog(repository.dao, runtime.database.dao())
             return LibrarianViewModel(repository, prefs, vault, service, pagedCandidates = if (!runtime.settings.enabled) null else { choice ->

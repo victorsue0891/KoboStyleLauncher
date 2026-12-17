@@ -1,5 +1,68 @@
 # 測試計畫與驗收紀錄
 
+## 2026-12-18 Leaf2 實機、休眠封面與 zRAM
+
+本輪記錄見 [裝置報告](DEVICE_REPORT.md) 與 [休眠圖復原](RECOVERY.md)。Debug APK SHA-256 為 `7046eb5367a2ff06e46e10dc4177d03672bff974e74040f09666a2f7da2d2035`。
+
+```powershell
+. .\scripts\use_local_tools.ps1
+$env:PATH="$env:ANDROID_HOME\platform-tools;$env:PATH"
+.\scripts\test_diagnose_device.ps1
+.\scripts\diagnose_device.ps1
+.\gradlew.bat assembleDebug assembleDebugAndroidTest --offline --console plain
+.\gradlew.bat testDebugUnitTest lintDebug --continue --offline --console plain
+.\scripts\deploy_debug.ps1
+.\scripts\deploy_debug.ps1 -Apk app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk
+$runner = 'org.kobostyle.launcher.test/androidx.test.runner.AndroidJUnitRunner'
+adb shell am instrument -w -e class 'org.kobostyle.launcher.DiscoveryDeviceTest,org.kobostyle.launcher.SleepCoverDeviceTest#stableImageAndTextFallback,org.kobostyle.launcher.TopicDeviceAcceptanceTest#isolatedUiPagingResearchCacheRotationAndLargeText,org.kobostyle.launcher.TopicAutomaticDeviceTest' $runner
+```
+
+- 主機診斷情境六項均通過，更新後裝置診斷 0 失敗。主機 JVM 及 Robolectric 共 160 項全過，Lint 0 錯誤、68 警告。兩個 APK 建置並覆蓋安裝成功。
+- 最終免費實機四項全過，含真實館藏查詢、七份可讀性抽樣、同 URI 封面與文字切換、分頁、旋轉、大字、模擬離線回線與每輪八本限制。額外在 Launcher 點選今日三本、換一批、盲盒、再抽一本、科幻書架及本週 AI 書展。畫面顯示「未來人性的抉擇」，18 本共 3 頁。未在此輪開啟私人書籍至 NeoReader 或改動實機網路設定。
+- 實體面板測試只在已啟用休眠圖且選為原廠唯一圖片時執行。第一次休眠確認真實封面後，使用以下測試以隔離資料庫模擬沒有封面的書。第二次休眠確認書名與作者，喚醒後執行 restore。不可將暫時變更真實休眠圖的測試加入自動套件。
+
+```powershell
+$panel = 'org.kobostyle.launcher.SleepCoverDeviceTest#physicalPanel'
+adb shell am instrument -w -e sleepPanel text -e class $panel $runner
+adb shell input keyevent KEYCODE_SLEEP
+# 等待使用者目視確認後再喚醒並復原
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell am instrument -w -e sleepPanel restore -e class $panel $runner
+```
+
+單次付費驗收在使用者明確同意後執行 `adb shell am instrument -w -e approvedDiscovery 20261218 -e class org.kobostyle.launcher.DiscoveryLiveTest org.kobostyle.launcher.test/androidx.test.runner.AndroidJUnitRunner`。僅記錄當次操作，不屬於一般回歸命令。兩次 API 皆 HTTP 200，沒有重試。
+
+## 2026-12-17 喵館員今日選書、自動書架與連線
+
+```powershell
+. .\scripts\use_local_tools.ps1
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --offline --console plain --continue
+```
+
+本輪主機驗收通過。JVM 與 Robolectric 共 160 項，0 失敗、0 錯誤、0 略過。Lint 有 0 個錯誤、59 個警告，包括程式建立的自訂 View 建構子及 SharedPreferences 寫法建議。已建置 debug APK 與 Android 測試 APK。模擬畫面位於 `app/build/reports/librarian-preview/` 下的 today.png、shelves.png、blind.png 和 find.png。本輪未連接裝置或呼叫真實 OpenAI。
+
+- 用合成館藏驗證 15,000 本中的末筆書目、跨主題、手動修正、隱藏與暫時略過、按週一換展以及今日三本在同日重入後保持一致。開啟記錄僅代表從本 App 開過書。
+- 本機推薦使用上次開啟紀錄與選書偏好。從本機資料庫分批讀取已索引的書目與已有的 EPUB 描述，不自行掃描全文。排除已標為不可用和已知驗收資料夾的書，今日選書另檢查文件可讀性。首頁的主題僅顯示前四個，全部書架有最多 24 個優先主題、其餘檔名類別與最多六個作者專架。每週書展最多 18 本。
+- 新的 AI 功能需要 V4、OpenAI、Key、該模型的單價及對應的同意勾選。前景自動判斷 Android 預設網路的 INTERNET 和 VALIDATED，沒有連線按鈕。Android 驗證通過不保證 OpenAI 服務可用。離線與服務失敗仍保留本機結果。
+- 以模擬服務驗證一週一次策展（至少兩個內建主題）、找書延伸詞、連續通知、預算、停用及無快取時的帳本防重。策展僅傳主題和數量，找書只傳使用者送出的需求。搜尋結果依本機館藏比對，保留最多 40 組延伸詞快取。同一模型與需求每天至多一次新請求，已送出但結果不明不自動重送。既有進階書架每輪最多八本的查證同意獨立。
+- 實機待驗。接上 Leaf2 後檢查實際館藏初次整理時間、記憶體、封面、殘影、實體翻頁鍵、書籍開啟與返回、離線再恢復連線。正式付費請求需另行確認。前次裝置驗收不涵蓋新介面。
+
+## 2026-12-09 漫畫入口
+
+底部第二格由「全部書籍」改為黑白漫畫圖示與「漫畫」，使用 PackageManager 解析已安裝 Mihon (`app.mihon`) 的公開啟動入口；無法啟動時提示安裝／解除凍結。原書庫移至「更多 → 全部書籍」，分類與搜尋不變，無資料庫 migration。
+
+```powershell
+. .\scripts\use_local_tools.ps1
+.\gradlew.bat assembleDebug assembleDebugAndroidTest testDebugUnitTest --tests org.kobostyle.launcher.librarian.LibrarianUiTest --tests org.kobostyle.launcher.spirits.SpiritUiTest lintDebug --console plain
+.tools/android-sdk/platform-tools/adb.exe install -r app/build/outputs/apk/debug/app-debug.apk
+.tools/android-sdk/platform-tools/adb.exe install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+.tools/android-sdk/platform-tools/adb.exe shell am instrument -w -r -e class org.kobostyle.launcher.ReaderUiAcceptanceTest org.kobostyle.launcher.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+結果：14 項主機 UI 測試通過；首次 Lint 找到兩筆新增字串缺少英文翻譯，補齊後上述建置／測試重跑成功，Lint 0 errors／68 warnings。Leaf2 原生 UI 回歸 `OK (1 test)`／17.198 秒，涵蓋新書庫入口、直橫向、字級 1.3、搜尋、重建與閱讀器選單；使用隔離合成書庫，未開真實書籍或呼叫付費 API。
+
+正式畫面確認漫畫圖示／文字，點擊後前景為 Mihon 0.21.3，Home 返回 KoboStyle；「更多 → 全部書籍」顯示既有 13,618 本。補齊英文資源的最終 APK 已再次覆蓋安裝，漫畫啟動及 Home 返回再驗證成功，預設 HOME 仍為 KoboStyle。診斷 0 個命令失敗。未重新測實體按鍵／電子紙觀感，也未在實機解除安裝或凍結 Mihon 來注入錯誤；此變更不驗證個別漫畫來源。實際書庫截圖與原始 log 僅存於忽略的 `.tools/mihon-20261209/`，不公開館藏。
+
 ## 2026-11-29 追加多輪回歸
 
 依使用者要求再測：完整 150 項主機通過，主題 39 項強制重跑兩輪亦通過（共 228 次案例執行）；Leaf2 四項主題驗收加一項免費回放連跑三輪，15 次全部通過。新增部分成功後錯誤停止、執行中模擬斷線恢復、全無來源與書籍版本更新測試；裝置測試增加 50 次通知與 10 次重進。只修改測試，正式 APK 不變；原資料／設定／HOME／真實用量比對不變。命令、每輪時間及範圍限制見 [追加紀錄](TOPIC_RESILIENCE_2026-11-29.md#使用者要求追加多輪測試同日)。

@@ -109,7 +109,7 @@ class LibrarianDeviceAcceptanceTest {
         try {
             press(context.getString(R.string.settings)); press(context.getString(R.string.apps))
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            press(context.getString(R.string.librarian)); stage(DialogueStage.WELCOME)
+            press(context.getString(R.string.librarian)); press("進階選書"); stage(DialogueStage.WELCOME)
             shot("welcome")
             for (label in listOf("陪我選一本", "輕鬆一下", "15 分鐘", "優先尚未從書房開啟", "這次只用離線選書")) press(label)
             stage(DialogueStage.CARDS); assertEquals(3, model.state.value.result!!.cards.size)

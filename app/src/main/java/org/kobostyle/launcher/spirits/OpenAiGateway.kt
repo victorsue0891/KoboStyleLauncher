@@ -22,13 +22,15 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
     fun stop() { settings.stopped = true; active?.cancel() }
     private fun allowed(action: String) = settings.enabled && when (action) {
         "recommend" -> true
+        "find" -> settings.autoFind
+        "curate" -> settings.weeklyCuration
         "topic" -> settings.paidTopics
         "topic_web" -> settings.paidTopicWeb
         else -> settings.paidSpirits
     }
     suspend fun send(action: String, body: String, key: () -> String?, confirm: suspend (CostPreview) -> Boolean,
         requestId: String = UUID.randomUUID().toString()): WireResponse {
-        require(action in setOf("recommend", "ask", "refine", "topic", "topic_web"))
+        require(action in setOf("recommend", "ask", "refine", "topic", "topic_web", "curate", "find"))
         if (settings.stopped) throw GateFailure("stopped")
         if (!lane.tryLock()) throw GateFailure("busy")
         var reserved: UsageEvent? = null
@@ -57,7 +59,7 @@ class OpenAiGateway(private val db: SpiritDatabase, private val settings: Spirit
             val disclosure = if (web) {
                 val data = JSONObject(request.getString("input"))
                 "主題：${data.getString("topic")}\n書名：${data.getString("title")}\n作者：${data.getString("author")}\n以上資料會傳送給 OpenAI 及其搜尋服務；不傳正文、檔案路徑或其他館藏。"
-            } else if (action == "topic") "只傳你輸入的主題，不傳館藏或正文。" else "推薦只傳候選書目；書靈只傳這本書的已允許片段及問題。"
+            } else if (action == "curate") "只傳主題名稱和本數。" else if (action in setOf("topic", "find")) "只傳你輸入的主題，不傳館藏或正文。" else "推薦只傳候選書目；書靈只傳這本書的已允許片段及問題。"
             val estimate = CostPreview(action, model, estimateInput, maxOutput, price.cost(estimateInput, maxOutput) + toolFee, price.date, toolFee, disclosure)
             fun limits() = settings.budget()
             suspend fun checkBudget() {

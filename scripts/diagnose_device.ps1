@@ -32,6 +32,15 @@ foreach ($property in @('ro.product.model','ro.product.manufacturer','ro.build.v
 }
 Read-Adb -AdbArgs @('wm', 'size')
 Read-Adb -AdbArgs @('wm', 'density')
+# dumpsys can report compressed memory even if sysfs is restricted. Never print app/process lists.
+$ErrorActionPreference = 'Continue'
+$memory = @(& adb -s $serial shell dumpsys meminfo 2>&1 | ForEach-Object { "$_" })
+$ErrorActionPreference = 'Stop'
+$zram = @($memory | Where-Object { $_ -match '^\s*ZRAM:\s+[0-9,]+K physical used for\s+[0-9,]+K in swap \([0-9,]+K total swap\)\s*$' })
+if ($LASTEXITCODE -ne 0 -or !$zram) {
+    $script:failures++
+    Write-Output 'FAILED: ZRAM summary unavailable; continuing without inferring whether ZRAM is enabled.'
+} else { Write-Output $zram[0].Trim() }
 Read-Adb -AdbArgs @('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 Read-Adb -AdbArgs @('cmd','package','query-activities','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 Read-Adb -AdbArgs @('pm','list','packages') -Filter 'onyx|boox|reader|kobo'

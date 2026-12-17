@@ -31,6 +31,10 @@ abstract class LibraryDao {
     abstract suspend fun topicRows(after: String, topicId: String = ""): List<TopicRow>
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun reserveTopicAttempt(attempt: TopicAttempt): Long
     @Query("SELECT * FROM topic_shelves WHERE id=:id") abstract suspend fun topicShelf(id: String): TopicShelf?
+    @Query("SELECT EXISTS(SELECT 1 FROM books) OR EXISTS(SELECT 1 FROM topic_metadata) OR EXISTS(SELECT 1 FROM topic_decisions)")
+    abstract fun observeDiscoveryChanges(): Flow<Boolean>
+    @Query("SELECT s.query, d.bookId, d.included FROM topic_decisions d JOIN topic_shelves s ON d.topicId=s.id")
+    abstract suspend fun discoveryDecisions(): List<org.kobostyle.launcher.librarian.ShelfCorrection>
     @Query("SELECT * FROM topic_shelves WHERE favorite=1 ORDER BY query,id") abstract suspend fun favoriteTopics(): List<TopicShelf>
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopic(shelf: TopicShelf)
     @Query("SELECT * FROM topic_decisions WHERE topicId=:id") abstract suspend fun topicDecisions(id: String): List<TopicDecision>
@@ -65,6 +69,8 @@ abstract class LibraryDao {
     abstract fun observeBooks(): Flow<List<Book>>
     @Query("SELECT * FROM sources") abstract fun observeSources(): Flow<List<Source>>
     @Query("SELECT * FROM sources") abstract suspend fun sources(): List<Source>
+    @Query("SELECT * FROM books WHERE lastOpenedAt > 0 ORDER BY lastOpenedAt DESC, identity LIMIT 1")
+    abstract suspend fun lastOpenedBook(): Book?
     @Query("SELECT * FROM books WHERE identity = :id") abstract suspend fun book(id: String): Book?
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveSource(source: Source)
     @Insert(onConflict = OnConflictStrategy.REPLACE) protected abstract suspend fun insert(book: Book)

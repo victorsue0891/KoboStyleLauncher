@@ -173,7 +173,7 @@ class SpiritDeviceAcceptanceTest {
             File(app.getExternalFilesDir(null), "v4-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }; image.recycle()
         }
         try {
-            press("喵館員"); shot("welcome")
+            press("喵館員"); press("進階選書"); shot("welcome")
             press("書靈小屋 · 選一本書"); press("合成探索書 0"); press("免費建立 Lite 書靈")
             press("這章重點")
             runBlocking { assertNotNull(db.dao().spirit(book(0).identity)) }

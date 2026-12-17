@@ -14,7 +14,8 @@ import org.kobostyle.launcher.data.db.*
 class LibraryViewModel @JvmOverloads constructor(
     application: Application,
     val repository: LibraryRepository = LibraryRepository(application, LibraryDatabase.get(application).library()),
-    scalable: Boolean = application.getSharedPreferences("spirits_v4", 0).getBoolean("feature.meow_spirits_v4", false)
+    scalable: Boolean = application.getSharedPreferences("spirits_v4", 0).getBoolean("feature.meow_spirits_v4", false),
+    val sleepCover: org.kobostyle.launcher.data.cover.SleepCover = org.kobostyle.launcher.data.cover.SleepCover(application)
 ) : AndroidViewModel(application) {
     val books = (if (scalable) flowOf(emptyList<Book>()) else repository.dao.observeBooks()).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val catalog = books.map { withContext(Dispatchers.Default) { BookCatalog(it) } }
@@ -52,6 +53,16 @@ class LibraryViewModel @JvmOverloads constructor(
         }
     }
     fun cancel() { work?.cancel(); message.value = R.string.scan_cancelled }
-    fun opened(book: Book) { viewModelScope.launch { repository.dao.opened(book.identity, System.currentTimeMillis()) } }
+    private var coverJob: Job? = null
+    private fun updateSleepCover(book: Book) {
+        coverJob?.cancel()
+        coverJob = viewModelScope.launch { sleepCover.update(book) }
+    }
+    fun opened(book: Book) {
+        viewModelScope.launch {
+            repository.dao.opened(book.identity, System.currentTimeMillis())
+            if (sleepCover.enabled) updateSleepCover(book)
+        }
+    }
     override fun onCleared() { work?.cancel(); /* Room lives for this app process; do not close under an IO query. */ }
 }

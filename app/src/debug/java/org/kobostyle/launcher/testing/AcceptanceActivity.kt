@@ -19,6 +19,7 @@ class AcceptanceActivity : MainActivity() {
     }
     override fun spiritRuntime() = isolatedRuntime
     override fun librarianModelFactory(): ViewModelProvider.Factory = librarianFactory ?: super.librarianModelFactory()
+    override fun discoveryPreferences(): android.content.SharedPreferences = getSharedPreferences("acceptance_discovery", MODE_PRIVATE)
     override fun controlPreferences(): android.content.SharedPreferences = getSharedPreferences("acceptance_controls", MODE_PRIVATE)
     fun acceptsKeyForTest(event: android.view.KeyEvent): Boolean = handleContentKey(event)
     private fun probing(code: Int) = probeKeys && code !in listOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_POWER)
@@ -46,7 +47,8 @@ class AcceptanceActivity : MainActivity() {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             check(modelClass == LibraryViewModel::class.java)
-            return LibraryViewModel(application, checkNotNull(repository), isolatedRuntime.settings.enabled) as T
+            return LibraryViewModel(application, checkNotNull(repository), isolatedRuntime.settings.enabled,
+                org.kobostyle.launcher.data.cover.SleepCover(application,"acceptance_sleep_cover","KoboStyle-Acceptance.png")) as T
         }
     }
     companion object {

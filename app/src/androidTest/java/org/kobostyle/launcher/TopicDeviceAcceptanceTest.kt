@@ -165,7 +165,13 @@ class TopicDeviceAcceptanceTest {
         }
         fun settled(text: String) = await(text) { visible(text) && !visible("停止／取消") }
         try {
-            press("喵館員"); press("主題書架"); settled("收藏書架"); shot("home")
+            press("喵館員"); settled("今日選書")
+            press("全部書架 ›"); settled("墨喵的書架")
+            press("科幻小說   14 本"); settled("14 本  ·  第 1 / 3 頁  ·  依書目線索推薦")
+            press("下一頁"); settled("14 本  ·  第 2 / 3 頁  ·  依書目線索推薦")
+            shot("automatic-shelf")
+            press("返回"); settled("墨喵的書架"); press("返回"); settled("今日選書")
+            press("進階選書"); press("主題書架"); settled("收藏書架"); shot("home")
             press("科幻小說"); settled("14 本 · 第 1 / 3 頁"); shot("shelf-large-text")
             press("待確認 14"); settled("14 本 · 第 1 / 3 頁")
             scenario.recreate(); settled("✓ 待確認 14")

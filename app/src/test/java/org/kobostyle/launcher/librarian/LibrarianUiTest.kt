@@ -73,6 +73,7 @@ class LibrarianUiTest {
     @Before fun setup() {
         installSignaturePermission()
         val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("discovery_v5", 0).edit().clear().commit()
         db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).allowMainThreadQueries().build()
         spiritDb = Room.inMemoryDatabaseBuilder(app, SpiritDatabase::class.java).setDriver(BundledSQLiteDriver()).addCallback(SpiritDatabase.SEARCH).build()
         LibrarianTestActivity.runtime = SpiritRuntime(app, spiritDb, CuratorTransport { _, _ -> networkCalls++; error("No live API") })
@@ -94,9 +95,63 @@ class LibrarianUiTest {
         val dir = File("build/reports/librarian-preview").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
     }
+    @Test fun todayBlindShelvesFeedbackAndSearchAreAvailableWithoutAI() {
+        runBlocking {
+            listOf("星際航線","三體的世界","價值投資入門","安全邊際","習慣的力量","專注力").forEachIndexed { i, title ->
+                db.library().index(sampleBook(50+i).copy(title = title, displayName = "[科普]-$title-作者$i.epub"))
+            }
+        }
+        fun covers() = descendants(root()).filter { it.isShown && it.contentDescription?.startsWith("開始閱讀「") == true }
+            .map { it.contentDescription.toString() }
+        fun ready() {
+            awaitTopic("遺忘的寶藏")
+            val deadline = System.currentTimeMillis() + 10000
+            while (System.currentTimeMillis() < deadline) {
+                pump()
+                if (descendants(root()).any { it is Button && it.text == "換一批 ↻" && it.isEnabled && it.isShown }) return
+                Thread.sleep(10)
+            }
+            fail("Desk did not finish loading")
+        }
+        press(controller.get().getString(R.string.librarian))
+        ready()
+        shot("today")
+        val first = covers()
+        assertEquals(3,first.distinct().size)
+        press("換一批 ↻")
+        ready()
+        val second = covers()
+        assertTrue(second.none { it in first })
+        controller.recreate()
+        ready()
+        assertEquals(second,covers())
+        press("盲盒選書")
+        awaitTopic("再抽一本")
+        assertEquals(1,covers().size)
+        shot("blind")
+        press("返回")
+        ready()
+        press("全部書架 ›")
+        awaitTopic("墨喵的書架")
+        shot("shelves")
+        press("價值投資   2 本")
+        awaitTopic("2 本  ·  第 1 / 1 頁  ·  依書目線索推薦")
+        assertEquals(2,covers().size)
+        press("返回")
+        press("想看什麼？")
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        dialog.findViewById<EditText>(R.id.search_input).setText("合成作者")
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+        awaitTopic("20 本  ·  第 1 / 4 頁  ·  依書目線索推薦")
+        shot("find")
+        press("下一頁")
+        awaitTopic("20 本  ·  第 2 / 4 頁  ·  依書目線索推薦")
+        assertEquals(6,covers().size)
+        assertEquals(0,networkCalls)
+    }
     @Test fun navigationMovesAppsIntoMoreAndCatIsThirdTab() {
         val tabs = descendants(root()).filterIsInstance<Button>().filter { it.tag is ReaderIcon.Kind }
-        assertEquals(listOf(ReaderIcon.Kind.HOME, ReaderIcon.Kind.BOOKS, ReaderIcon.Kind.CAT, ReaderIcon.Kind.MORE), tabs.map { it.tag })
+        assertEquals(listOf(ReaderIcon.Kind.HOME, ReaderIcon.Kind.COMICS, ReaderIcon.Kind.CAT, ReaderIcon.Kind.MORE), tabs.map { it.tag })
         assertFalse(tabs.any { it.text == controller.get().getString(R.string.apps) })
         press(controller.get().getString(R.string.settings)); press(controller.get().getString(R.string.apps))
         controller.get().onBackPressedDispatcher.onBackPressed(); pump()
@@ -104,7 +159,7 @@ class LibrarianUiTest {
         assertTrue(descendants(root()).filterIsInstance<Button>().any { it.text == controller.get().getString(R.string.home_recovery) })
     }
     @Test fun twentyBookOfflineFlowCardsRecreationAndSixStaticImages() {
-        press(controller.get().getString(R.string.librarian)); shot("welcome")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); shot("welcome")
         assertEquals(CatExpression.entries.size, CatExpression.entries.map(LibrarianPanel::expressionResource).distinct().size)
         for (expression in CatExpression.entries) {
             val bitmap = android.graphics.BitmapFactory.decodeResource(controller.get().resources, LibrarianPanel.expressionResource(expression))
@@ -129,7 +184,7 @@ class LibrarianUiTest {
         press("重新開始"); assertEquals(DialogueState(), model.state.value)
     }
     @Test fun keyIsAskedOnlyAfterOptInAndNeverSavedInViewState() {
-        press(controller.get().getString(R.string.librarian)); press("AI 設定")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); press("AI 設定")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         val input = dialog.findViewById<EditText>(R.id.librarian_api_key)
         assertFalse(input.isShown); assertFalse(input.isSaveEnabled)
@@ -141,7 +196,7 @@ class LibrarianUiTest {
         assertEquals(0, networkCalls)
     }
     @Test fun freeTextRejectsOverLimitWithoutStartingRequest() {
-        press(controller.get().getString(R.string.librarian)); press("我想自己說")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); press("我想自己說")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         val input = dialog.findViewById<EditText>(R.id.librarian_query)
         input.setText("書".repeat(201)); dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
@@ -161,7 +216,7 @@ class LibrarianUiTest {
     }
     @Test fun wholeTopicShelfNavigationPagingCorrectionAndRecreation() {
         runBlocking { repeat(14) { db.library().index(sampleBook(100 + it).copy(title = "科幻合成書 $it", displayName = "[小說]-科幻合成書 $it-合成作者.epub")) } }
-        press(controller.get().getString(R.string.librarian)); press("主題書架")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); press("主題書架")
         awaitTopic("收藏書架"); shot("topic-home")
         press("科幻小說"); awaitTopic("14 本 · 第 1 / 3 頁"); shot("topic-shelf")
         descendants(root()).filterIsInstance<Button>().first { it.isShown && it.text.toString() == "下一頁" }.performClick()
@@ -183,7 +238,7 @@ class LibrarianUiTest {
     }
     @Test fun topicQueryAndManualAuthorLookupKeepTextLiteral() {
         runBlocking { db.library().index(sampleBook(101).copy(title = "不明主題", author = "科幻", displayName = "")) }
-        press(controller.get().getString(R.string.librarian)); press("主題書架"); awaitTopic("收藏書架")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); press("主題書架"); awaitTopic("收藏書架")
         press("找主題")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         dialog.findViewById<EditText>(R.id.search_input).setText("量子園藝")
@@ -199,7 +254,7 @@ class LibrarianUiTest {
         assertEquals(0, networkCalls)
     }
     @Test fun topicSettingsRecreationPreservesSelectedShelfAndUpdatesFeatureSwitch() {
-        press(controller.get().getString(R.string.librarian)); press("主題書架"); awaitTopic("收藏書架")
+        press(controller.get().getString(R.string.librarian)); press("進階選書"); press("主題書架"); awaitTopic("收藏書架")
         press("價值投資"); awaitTopic("0 本 · 第 0 / 0 頁")
         press("整理書架"); ShadowAlertDialog.getLatestAlertDialog().listView.performItemClick(null, 7, 7); pump()
         val dialog = ShadowAlertDialog.getLatestAlertDialog()

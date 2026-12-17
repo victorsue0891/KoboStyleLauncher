@@ -61,6 +61,10 @@ object SpiritDialogs {
         val topicWeb = check("允許單本書目聯網查證（傳送主題、書名與作者，每次另行確認）", prefs.paidTopicWeb)
         val autoTopicWeb = check("同意自動研究：進入主題書架且有網路時，每輪最多 8 本，不逐次詢問", prefs.autoTopicWeb)
         label("自動研究會把待確認書籍的主題、書名與作者傳給 OpenAI 及搜尋服務，不傳全文或路徑。每輪最多 8 次付費搜尋，受單次／每日／每月預算與每日 20 次總請求限制；實際帳單可能不同。已有快取不重查，失敗不自動重試，離開書架即停止。需同時開啟單本查證；取消此勾選可恢復逐本確認。")
+        val autoFind = check("同意「想看什麼」連網時自動用 AI 找書", prefs.autoFind)
+        label("只傳你送出的找書需求，每次新需求最多一次付費請求。離線時先用本機搜尋，停留在結果頁時連線恢復會自動補充。重複需求優先使用本機快取，受共用預算與緊急停止限制。")
+        val weekly = check("同意每週 AI 策展（預設關閉）", prefs.weeklyCuration)
+        label("進入喵館員時若已連網，每週最多自動請求一次。只傳預設主題名稱及本數給 OpenAI，讓它搭配主題、命名本週書展。需啟用 V4、OpenAI 與單價設定，受共用預算和緊急停止限制。離線時仍有本機書展。")
         val stopped = check("緊急停止所有 AI（包含原有推薦）", prefs.stopped)
         stopped.setOnCheckedChangeListener { _, value -> if (value) runtime.gateway.stop() }
         label("免費 Lite 與匯入不呼叫 AI。付費功能還需要在喵館員 AI 設定啟用 OpenAI 並保存 Key。啟動、翻頁、掃描不會孵化或轉換任何書籍。停用 V4 會保留資料並回到原功能。")
@@ -87,6 +91,8 @@ object SpiritDialogs {
                 prefs.webToolMicros = toolPrice
                 prefs.enabled = enabled.isChecked; prefs.paidSpirits = paid.isChecked; prefs.paidTopics = topics.isChecked; prefs.paidTopicWeb = topicWeb.isChecked; prefs.stopped = stopped.isChecked
                 prefs.autoTopicWeb = autoTopicWeb.isChecked
+                prefs.weeklyCuration = weekly.isChecked
+                prefs.autoFind = autoFind.isChecked
                 changed(); dialog.dismiss()
             } catch (_: Exception) { Toast.makeText(activity, "請輸入有效且在範圍內的 USD 金額（最多六位小數）。", Toast.LENGTH_LONG).show() }
         } }

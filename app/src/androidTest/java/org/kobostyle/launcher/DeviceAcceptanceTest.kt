@@ -90,6 +90,11 @@ class DeviceAcceptanceTest {
             var previous = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             fun descendants(view: android.view.View): List<android.view.View> = listOf(view) +
                 if (view is android.view.ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+            scenario.onActivity { a ->
+                descendants(a.findViewById(android.R.id.content)).filterIsInstance<android.widget.Button>()
+                    .single { it.text == a.getString(R.string.settings) }.performClick()
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             scenario.onActivity {
                 previous = it.requestedOrientation
                 descendants(it.findViewById(android.R.id.content)).filterIsInstance<android.widget.Button>()

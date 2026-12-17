@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable
 
 /** Small monochrome, code-native icons; no bitmap assets, animation or vendor APIs. */
 class ReaderIcon(private val kind: Kind, private val density: Float, private val active: Boolean = false) : Drawable() {
-    enum class Kind { HOME, BOOKS, APPS, MORE, LIGHT, WIFI, REFRESH, SEARCH, CAT }
+    enum class Kind { HOME, BOOKS, COMICS, APPS, MORE, LIGHT, WIFI, REFRESH, SEARCH, CAT }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; strokeWidth = 1.5f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; style = Paint.Style.STROKE
     }
@@ -23,6 +23,13 @@ class ReaderIcon(private val kind: Kind, private val density: Float, private val
                 canvas.drawPath(path, ink); ink.style = Paint.Style.STROKE
             }
             Kind.BOOKS -> { canvas.drawRect(3f, 7f, 7f, 21f, ink); canvas.drawRect(9f, 3f, 13f, 21f, ink); val p = Path().apply { moveTo(15f, 8f); lineTo(19f, 7f); lineTo(23f, 20f); lineTo(19f, 21f); close() }; canvas.drawPath(p, ink) }
+            Kind.COMICS -> {
+                canvas.drawRoundRect(3f, 2f, 21f, 22f, 1f, 1f, ink)
+                canvas.drawRect(6f, 5f, 18f, 12f, ink)
+                line(6f, 15f, 11f, 15f); line(6f, 18f, 10f, 18f)
+                val bubble = Path().apply { moveTo(13f, 15f); lineTo(18f, 15f); lineTo(18f, 18f); lineTo(16f, 18f); lineTo(14f, 20f); lineTo(14f, 18f); lineTo(13f, 18f); close() }
+                canvas.drawPath(bubble, ink)
+            }
             Kind.APPS -> for (x in listOf(4f, 14f)) for (y in listOf(4f, 14f)) canvas.drawRect(x, y, x + 6, y + 6, ink)
             Kind.CAT -> {
                 val face = Path().apply { moveTo(4f, 9f); lineTo(4f, 2f); lineTo(9f, 6f); quadTo(12f, 5f, 15f, 6f); lineTo(20f, 2f); lineTo(20f, 9f); cubicTo(25f, 24f, -1f, 24f, 4f, 9f); close() }

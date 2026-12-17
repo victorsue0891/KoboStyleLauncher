@@ -84,6 +84,7 @@ class SpiritUiTest {
             val root = controller.get().findViewById<View>(android.R.id.content)
             pump(root)
             all(root).filterIsInstance<Button>().single { it.text.toString() == "喵館員" }.performClick(); pump(root)
+            all(root).filterIsInstance<Button>().single { it.text.toString() == "進階選書" }.performClick(); pump(root)
             all(root).filterIsInstance<Button>().single { it.text.toString() == "陪我選一本" }.performClick(); pump(root)
             controller.pause().stop().start().resume(); pump(root)
             controller.newIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)); pump(root)
@@ -129,7 +130,7 @@ class SpiritUiTest {
             click("首頁")
             awaitUi { all(root()).filterIsInstance<TextView>().any { it.text.toString() == "Synthetic 0" && it.isShown } }
             switchMode(true); assertEquals(3, SpiritTestActivity.libraryModels)
-            click("喵館員"); click("書靈小屋 · 選一本書")
+            click("喵館員"); click("進階選書"); click("書靈小屋 · 選一本書")
             awaitUi { all(root()).filterIsInstance<TextView>().any { it.text.toString() == "Synthetic 0" && it.isShown } }
             assertEquals(0, SpiritTestActivity.calls)
         } finally { controller.pause().stop().destroy(); Shadows.shadowOf(Looper.getMainLooper()).idle() }
@@ -152,7 +153,7 @@ class SpiritUiTest {
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
         }
         try {
-            waitFor("喵館員").performClick(); shot("welcome")
+            waitFor("喵館員").performClick(); waitFor("進階選書").performClick(); shot("welcome")
             waitFor("書靈小屋 · 選一本書").performClick()
             waitFor("⋯").performClick()
             val dialog = ShadowAlertDialog.getLatestAlertDialog()

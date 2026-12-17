@@ -60,6 +60,22 @@ open class MainActivity : ComponentActivity() {
     }
     private val librarian: LibrarianViewModel by viewModels { librarianModelFactory() }
     private lateinit var librarianPanel: LibrarianPanel
+    private lateinit var desk: DiscoveryPanel
+    protected open fun discoveryPreferences(): SharedPreferences = getSharedPreferences("discovery_v5", MODE_PRIVATE)
+    private val discovery: DiscoveryViewModel by viewModels {
+        object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                val app = application
+                val network = app.getSystemService(ConnectivityManager::class.java)
+                val prefs = discoveryPreferences()
+                val curator = WeeklyCurator(prefs, v4.settings, v4.gateway, librarian.preferences::config, AndroidKeyVault(app)) {
+                    network.hasValidatedInternet()
+                }
+                return DiscoveryViewModel(model.repository.dao, DiscoveryMemory(prefs), curator, librarian::canRead) as T
+            }
+        }
+    }
     private lateinit var spiritPanel: SpiritPanel
     private lateinit var topicPanel: TopicPanel
     private val topics: TopicViewModel by viewModels {
@@ -70,7 +86,7 @@ open class MainActivity : ComponentActivity() {
                 val network = app.getSystemService(ConnectivityManager::class.java)
                 val service = TopicAiService(AiPreferences(app.getSharedPreferences("librarian_ai", MODE_PRIVATE)),
                     AndroidKeyVault(app), v4.settings, v4.gateway, {
-                        network.getNetworkCapabilities(network.activeNetwork)?.let { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } == true
+                        network.hasValidatedInternet()
                     }, v4::confirm)
                 return TopicViewModel(repository, { progress -> repository.enrich(app, progress) }, service::expand, service::research,
                     service::autoReady, service::automaticResearch) as T
@@ -82,7 +98,7 @@ open class MainActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST") override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                 val network = application.getSystemService(ConnectivityManager::class.java)
                 return SpiritViewModel(SpiritRepository(v4.database, model.repository.dao), v4.settings, librarian.preferences, AndroidKeyVault(application), v4.gateway, {
-                    network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    network.hasValidatedInternet()
                 }) as T
             }
         }
@@ -205,6 +221,8 @@ open class MainActivity : ComponentActivity() {
             { val book = librarian.state.value.card?.book?.takeIf { librarian.state.value.stage == DialogueStage.DETAIL }
                 if (book != null) showSpirit(book.identity) else { navigate("library"); choosingSpirit = true; renderList() } }
         }, { navigate("topics"); topics.enter() }).apply { visibility = View.GONE }
+        desk = DiscoveryPanel(this, lifecycleScope, ::deskAction).apply { visibility = View.GONE }
+        content.addView(desk, LinearLayout.LayoutParams(-1, 0, 1f))
         content.addView(librarianPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         spiritPanel = SpiritPanel(this, ::spiritAction).apply { visibility = View.GONE }
         content.addView(spiritPanel, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -212,9 +230,13 @@ open class MainActivity : ComponentActivity() {
         content.addView(topicPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         content.addView(rule())
         val bottom = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(2)) }
-        val tabs = listOf(Triple("home", R.string.home, ReaderIcon.Kind.HOME), Triple("library", R.string.library, ReaderIcon.Kind.BOOKS), Triple("librarian", R.string.librarian, ReaderIcon.Kind.CAT), Triple("settings", R.string.settings, ReaderIcon.Kind.MORE))
+        val tabs = listOf(Triple("home", R.string.home, ReaderIcon.Kind.HOME), Triple("comics", R.string.comics, ReaderIcon.Kind.COMICS), Triple("librarian", R.string.librarian, ReaderIcon.Kind.CAT), Triple("settings", R.string.settings, ReaderIcon.Kind.MORE))
         tabs.forEach { (key, title, icon) ->
-            val tab = button(getString(title), outlined = false) { navigate(key) }.apply {
+            val tab = button(getString(title), outlined = false) { when (key) {
+                "comics" -> openComics()
+                "librarian" -> navigate(key, resetDesk = true)
+                else -> navigate(key)
+            } }.apply {
                 textSize = 14f; minHeight = dp(64); gravity = Gravity.CENTER
                 setCompoundDrawablesWithIntrinsicBounds(null, ReaderIcon(icon, resources.displayMetrics.density), null, null)
                 compoundDrawablePadding = dp(3); tag = icon
@@ -239,8 +261,9 @@ open class MainActivity : ComponentActivity() {
                 if (page == "topics") { if (!topics.back()) navigate("librarian"); return }
                 if (page == "spirit") { navigate("librarian"); return }
                 if (page == "apps") { navigate("settings"); return }
-                if (page == "librarian") {
-                    if (librarian.state.value.stage == DialogueStage.WELCOME) navigate("home") else librarianAction(DialogueAction.BACK, "")
+                if (page == "librarian") { if (!discovery.back()) navigate("home"); return }
+                if (page == "guide") {
+                    if (librarian.state.value.stage == DialogueStage.WELCOME) navigate("librarian") else librarianAction(DialogueAction.BACK, "")
                     return
                 }
                 if (goBackInCatalog()) return
@@ -258,9 +281,20 @@ open class MainActivity : ComponentActivity() {
                 launch { model.catalog.collect { catalog = it; displayBooks = it.books; renderList() } }
                 if (v4.settings.enabled) launch { model.repository.dao.observeChanges().debounce(500).collect { renderList() } }
                 if (v4.settings.enabled) launch { spirit.state.collect { if (page == "spirit") spiritPanel.render(it) } }
-                launch { librarian.state.collect { if (page == "librarian") librarianPanel.render(it, librarian.preferences.config()) } }
+                launch { discovery.state.collect { if (page == "librarian") desk.render(it) } }
+                launch { librarian.state.collect { if (page == "guide") librarianPanel.render(it, librarian.preferences.config()) } }
                 launch { topics.state.collect { if (page == "topics") topicPanel.render(it) } }
-                launch { combine(model.progress, model.message, model.sources) { p, m, s -> Triple(p, m, s) }.collect { updateScanStatus() } }
+                launch {
+                    var scanning = model.progress.value.running
+                    combine(model.progress, model.message, model.sources) { p, _, _ -> p.running }.collect { running ->
+                        updateScanStatus()
+                        if (scanning && !running) {
+                            discovery.invalidate()
+                            if (page == "librarian") discovery.enter()
+                        }
+                        scanning = running
+                    }
+                }
             }
         }
         if (page == "spirit") selectedSpiritId?.let { spirit.select(it) }
@@ -278,14 +312,16 @@ open class MainActivity : ComponentActivity() {
             else -> 2
         }
     }
-    private fun navigate(destination: String, recent: Boolean = false, query: String = "", category: String? = null, author: String? = null) {
+    private fun navigate(destination: String, recent: Boolean = false, query: String = "", category: String? = null, author: String? = null, resetDesk: Boolean = false) {
         if (page == "topics" && destination != "topics") topics.cancel()
         if (page == "spirit" && destination != "spirit") { spirit.cancel(); importJob?.cancel() }
-        if (page == "librarian" && destination != "librarian") librarian.leavePage()
+        if (page == "guide" && destination != "guide") librarian.leavePage()
+        if (page == "librarian" && destination != "librarian") discovery.leave()
         page = destination; recentOnly = recent; searchText = query
         if (destination !in setOf("library", "categories", "authors")) choosingSpirit = false
         catalogOffset = 0
         selectedCategory = category; selectedAuthor = author
+        if (destination == "librarian") discovery.enter(resetDesk)
         render(); list.scrollToPosition(0)
     }
     private fun goBackInCatalog(): Boolean = when {
@@ -297,6 +333,7 @@ open class MainActivity : ComponentActivity() {
     private val topicNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: android.net.Network, capabilities: NetworkCapabilities) {
             runOnUiThread {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && page == "librarian") discovery.online()
                 if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && page == "topics") {
                     if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) topics.online()
                     else if (topics.state.value.autoRunning) topics.cancel()
@@ -304,6 +341,7 @@ open class MainActivity : ComponentActivity() {
             }
         }
         override fun onLost(network: android.net.Network) { runOnUiThread {
+            if (page == "librarian") discovery.online()
             if (page == "topics" && topics.state.value.autoRunning) topics.cancel()
         } }
     }
@@ -312,12 +350,13 @@ open class MainActivity : ComponentActivity() {
         super.onStart()
         topicNetworkRegistered = runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(topicNetworkCallback); true }.getOrDefault(false)
     }
-    override fun onResume() { super.onResume(); updateStatus(); model.refresh(); if (page == "topics" && topics.state.value.shelf != null) topics.refresh() }
+    override fun onResume() { super.onResume(); updateStatus(); model.refresh(); if (page == "librarian") discovery.enter(); if (page == "topics" && topics.state.value.shelf != null) topics.refresh() }
     override fun onStop() {
         if (topicNetworkRegistered) { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(topicNetworkCallback) }; topicNetworkRegistered = false }
         if (!isChangingConfigurations && page == "topics") topics.cancel()
         if (!isChangingConfigurations && page == "spirit") spirit.cancel()
-        if (!isChangingConfigurations && page == "librarian") librarian.leavePage()
+        if (!isChangingConfigurations && page == "librarian") discovery.leave()
+        if (!isChangingConfigurations && page == "guide") librarian.leavePage()
         super.onStop()
     }
     override fun onNewIntent(intent: Intent) {
@@ -328,13 +367,14 @@ open class MainActivity : ComponentActivity() {
     protected open fun handleContentKey(event: KeyEvent): Boolean {
         val standard = event.keyCode == KeyEvent.KEYCODE_PAGE_UP || event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN
         val volume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (page in listOf("home", "library", "categories", "authors", "librarian", "spirit", "topics") && (standard || (volumePaging && volume)) && ::list.isInitialized) {
+        if (page in listOf("home", "library", "categories", "authors", "librarian", "guide", "spirit", "topics") && (standard || (volumePaging && volume)) && ::list.isInitialized) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 var direction = if (event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
                 if (!standard && reversePaging) direction = -direction
                 if (page == "topics") topicPanel.turn(direction)
                 else if (page == "spirit") spiritPanel.scrollBy(0, direction * (spiritPanel.height * .9f).toInt())
-                else if (page == "librarian") {
+                else if (page == "librarian") desk.turn(direction)
+                else if (page == "guide") {
                     if (librarian.state.value.stage == DialogueStage.CARDS && librarian.state.value.card != null)
                         librarianAction(if (direction > 0) DialogueAction.NEXT else DialogueAction.PREVIOUS, "")
                     else librarianPanel.scrollBy(0, direction * (librarianPanel.height * .9f).toInt())
@@ -395,9 +435,10 @@ open class MainActivity : ComponentActivity() {
         scanButton.isEnabled = !p.running; scanButton.imageAlpha = if (p.running) 100 else 255
     }
     private fun render() {
-        list.visibility = if (page in setOf("librarian", "spirit", "topics")) View.GONE else View.VISIBLE
+        list.visibility = if (page in setOf("librarian", "guide", "spirit", "topics")) View.GONE else View.VISIBLE
         topicPanel.visibility = if (page == "topics") View.VISIBLE else View.GONE
-        librarianPanel.visibility = if (page == "librarian") View.VISIBLE else View.GONE
+        desk.visibility = if (page == "librarian") View.VISIBLE else View.GONE
+        librarianPanel.visibility = if (page == "guide") View.VISIBLE else View.GONE
         spiritPanel.visibility = if (page == "spirit") View.VISIBLE else View.GONE
         grid.spanCount = if (page == "categories") if (resources.configuration.screenWidthDp / resources.configuration.fontScale >= 360) 2 else 1 else columns()
         actions.removeAllViews(); libraryActions.clear()
@@ -415,7 +456,7 @@ open class MainActivity : ComponentActivity() {
             libraryActions.forEach { actions.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) }) }
         }
         navigation.forEach { (key, tab) ->
-            val selected = key == page || (key == "librarian" && page in setOf("spirit", "topics")) || (key == "library" && page in listOf("categories", "authors")) || (key == "settings" && page == "apps")
+            val selected = key == page || (key == "librarian" && page in setOf("guide", "spirit", "topics")) || (key == "home" && page in listOf("library", "categories", "authors")) || (key == "settings" && page == "apps")
             tab.isSelected = selected; tab.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
             tab.setCompoundDrawablesWithIntrinsicBounds(null, ReaderIcon(tab.tag as ReaderIcon.Kind, resources.displayMetrics.density, selected), null, null)
             tab.background = null
@@ -423,6 +464,7 @@ open class MainActivity : ComponentActivity() {
         updateScanStatus(); renderList()
     }
     private fun showSearch() {
+        if (page == "librarian") { deskQuery(); return }
         if (page == "topics") { topicEntry(false); return }
         val authors = page == "authors"
         val input = EditText(this).apply { id = R.id.search_input; setSingleLine(true); hint = getString(if (authors) R.string.search_authors else R.string.search_hint); setText(if (authors) authorQuery else searchText) }
@@ -446,7 +488,8 @@ open class MainActivity : ComponentActivity() {
     private fun renderList() {
         if (page == "topics") { topicPanel.render(topics.state.value); return }
         if (page == "spirit") { spiritPanel.render(spirit.state.value); return }
-        if (page == "librarian") { librarianPanel.render(librarian.state.value, librarian.preferences.config()); return }
+        if (page == "librarian") { desk.render(discovery.state.value); return }
+        if (page == "guide") { librarianPanel.render(librarian.state.value, librarian.preferences.config()); return }
         if (v4.settings.enabled && page in setOf("home", "library", "categories", "authors")) { renderPagedCatalog(); return }
         if (page == "categories") {
             val labels = resources.getStringArray(R.array.book_category_labels)
@@ -473,6 +516,7 @@ open class MainActivity : ComponentActivity() {
         } else if (page == "settings") {
             list.adapter = TextAdapter(listOf(
                 getString(R.string.room_settings) to null,
+                getString(R.string.library) to { navigate("library") },
                 getString(R.string.apps) to { navigate("apps") },
                 getString(R.string.librarian_settings) to { showLibrarianSettings() },
                 "書靈與費用設定" to { SpiritDialogs.settings(this, v4, librarian.preferences.config().model) {
@@ -482,6 +526,7 @@ open class MainActivity : ComponentActivity() {
                 } },
                 "AI 用量紀錄" to { SpiritDialogs.usage(this, v4) },
                 getString(R.string.home_recovery) to { showHomeRecovery() },
+                "休眠封面" to { showSleepCover() },
                 getString(if (volumePaging) R.string.volume_paging_on else R.string.volume_paging_off) to {
                     volumePaging = !volumePaging; controlPreferences().edit().putBoolean("volume_paging", volumePaging).apply(); renderList()
                 },
@@ -572,6 +617,135 @@ open class MainActivity : ComponentActivity() {
             finally { loading.cancel() }
         }
     }
+    private fun showSleepCover() {
+        val cover = model.sleepCover
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20),dp(10),dp(20),dp(10))
+        }
+        val toggle = CheckBox(this).apply {
+            text = "開書時自動更新休眠圖"
+            textSize = 18f
+            setTextColor(Color.BLACK)
+            isChecked = cover.enabled
+        }
+        panel.addView(toggle)
+        panel.addView(label("使用從 KoboStyle 最近開啟的書。無封面時改用書名與作者。圖片會放在共用的 Pictures 資料夾，相簿與其他有權限的 App 也看得到。關閉後會停止更新，已存圖片仍會保留。",16f))
+        val note = label(cover.status,16f)
+        panel.addView(note)
+        val preview = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        panel.addView(preview,LinearLayout.LayoutParams(-1,dp(230)))
+        val guide = label("",16f)
+        panel.addView(guide)
+        val dialog = AlertDialog.Builder(this).setTitle("休眠封面").setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("關閉",null).setPositiveButton("儲存並更新",null).create()
+        fun refresh() {
+            note.text = cover.status
+            guide.text = "首次設定請到原廠「應用 → system → 桌布 → 圖片選擇 → 本地」，只勾選 " + cover.name + "。"
+            cover.uri?.let { uri ->
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        runCatching { contentResolver.openInputStream(uri)?.use {
+                            android.graphics.BitmapFactory.decodeStream(it,null,android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })
+                        } }.getOrNull()
+                    }
+                    if (dialog.isShowing) preview.setImageBitmap(bmp)
+                }
+            }
+        }
+        dialog.setOnShowListener {
+            refresh()
+            val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            save.setOnClickListener {
+                cover.enable(toggle.isChecked)
+                if (!toggle.isChecked) { dialog.dismiss(); return@setOnClickListener }
+                save.isEnabled = false
+                toggle.isEnabled = false
+                note.text = "正在準備休眠圖……"
+                lifecycleScope.launch {
+                    try {
+                        val book = model.repository.dao.lastOpenedBook()
+                        if (book == null) note.text = "已啟用，下一次從書房開書時會產生圖片。"
+                        else {
+                            cover.update(book)
+                            if (dialog.isShowing) refresh()
+                        }
+                    } finally { save.isEnabled = true; toggle.isEnabled = true }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun deskQuery() {
+        if (discovery.state.value.loading) {
+            Toast.makeText(this, "正在整理藏書，請稍候。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val input = EditText(this).apply {
+            id = R.id.search_input; setSingleLine(true)
+            hint = "例如，想看類似三體的科幻小說"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("我今天想看……").setView(input)
+            .setNegativeButton("取消",null).setPositiveButton("找書",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val query = TopicRules.query(input.text.toString())
+                    discovery.search(query); dialog.dismiss()
+                } catch (_: IllegalArgumentException) { input.error = "請輸入 1–80 字的需求" }
+            }
+        }
+        dialog.show()
+    }
+    private fun deskAction(action: String, value: String) {
+        val state = discovery.state.value
+        val card = state.cards.firstOrNull { it.book.identity == value }
+        when (action) {
+            "read" -> card?.let {
+                open(it.book,false) { page == "librarian" && discovery.state.value.cards.any { c -> c.book.identity == value } }
+            }
+            "details" -> card?.let {
+                val liked = value in state.liked
+                val options = listOf("開始閱讀", if (liked) "取消有興趣" else "有興趣", "暫時不想看（14 天）", "沒興趣", "使用其他閱讀器") +
+                    if (v4.settings.enabled) listOf("召喚這本書的書靈") else emptyList()
+                val item = it.suggestion.item
+                AlertDialog.Builder(this).setTitle(listOf(item.title,item.author,it.suggestion.reason).filter(String::isNotBlank).joinToString("\n"))
+                    .setItems(options.toTypedArray()) { _, index ->
+                        when (index) {
+                            0 -> deskAction("read",value)
+                            1 -> discovery.feedback(value, if (liked) "remove" else "like")
+                            2 -> discovery.feedback(value,"later")
+                            3 -> discovery.feedback(value,"hide")
+                            4 -> open(it.book,true) { page == "librarian" }
+                            5 -> showSpirit(value)
+                        }
+                    }.show()
+            }
+            "preferences" -> AlertDialog.Builder(this).setTitle("選書偏好")
+                .setMessage("點書封下方的 ⋯ 告訴墨喵你有沒有興趣。開啟紀錄只用於選書，不代表已讀完。暫時略過的書 14 天後可再推薦。\n\n「更多 → 書靈與費用設定」可開啟每週 AI 策展與自動找書。")
+                .setPositiveButton("關閉",null)
+                .setNeutralButton("重設偏好") { _, _ ->
+                    AlertDialog.Builder(this).setMessage("清除喜好、略過與推薦紀錄？原有開啟時間會保留。")
+                        .setNegativeButton("取消",null).setPositiveButton("重設") { _, _ -> discovery.resetTaste() }.show()
+                }.show()
+            "group" -> state.groups.find { it.title == value }?.let(discovery::group)
+            "weekly" -> state.weekly?.let(discovery::group)
+            "shuffle" -> discovery.shuffle(false)
+            "blind" -> discovery.shuffle(true)
+            "all" -> discovery.all()
+            "query" -> deskQuery()
+            "guide" -> navigate("guide")
+            "topics" -> { navigate("topics"); topics.enter() }
+            "research" -> { navigate("topics"); topics.enter(value) }
+            "library" -> navigate("library")
+            "reload" -> { discovery.invalidate(); discovery.enter(true) }
+            "back" -> discovery.back()
+            "next" -> discovery.next(1)
+            "prev" -> discovery.next(-1)
+        }
+    }
     private fun topicEntry(adding: Boolean) {
         val input = EditText(this).apply {
             id = R.id.search_input; setSingleLine(true)
@@ -653,13 +827,13 @@ open class MainActivity : ComponentActivity() {
             is DialogueEffect.Open -> lifecycleScope.launch {
                 val book = model.repository.dao.book(effect.id)
                 if (book == null) { toast(R.string.source_error); return@launch }
-                open(book, effect.chooser) { page == "librarian" && librarian.state.value.stage == DialogueStage.CONFIRM && librarian.state.value.card?.book?.identity == effect.id }
+                open(book, effect.chooser) { page == "guide" && librarian.state.value.stage == DialogueStage.CONFIRM && librarian.state.value.card?.book?.identity == effect.id }
             }
             else -> Unit
         }
     }
     private fun showLibrarianSettings() = LibrarianDialogs.settings(this, librarian,
-        changed = { if (page == "librarian") librarianPanel.render(librarian.state.value, librarian.preferences.config()) },
+        changed = { if (page == "guide") librarianPanel.render(librarian.state.value, librarian.preferences.config()) },
         export = { try { diagnosticPicker.launch("kobostyle-ai-diagnostics.json") } catch (_: ActivityNotFoundException) { toast(R.string.source_error) } })
     private fun open(book: Book, chooser: Boolean, stillRequested: () -> Boolean = { true }) {
         lifecycleScope.launch {
@@ -750,6 +924,14 @@ open class MainActivity : ComponentActivity() {
                         }.show()
                 }
             }.show()
+    }
+    private fun openComics() {
+        try {
+            // Resolve the installed app's public launcher entry; do not pin an internal activity.
+            val intent = packageManager.getLaunchIntentForPackage("app.mihon")
+            if (intent == null) toast(R.string.mihon_unavailable) else startActivity(intent)
+        } catch (_: ActivityNotFoundException) { toast(R.string.mihon_unavailable) }
+        catch (_: SecurityException) { toast(R.string.mihon_unavailable) }
     }
     private fun safeStart(intent: Intent) { try { startActivity(intent) } catch (_: ActivityNotFoundException) { toast(R.string.open_failed) } catch (_: SecurityException) { toast(R.string.open_failed) } }
     private fun toast(id: Int) { Toast.makeText(this, id, Toast.LENGTH_LONG).show() }

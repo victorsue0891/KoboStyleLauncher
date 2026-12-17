@@ -9,15 +9,15 @@ import java.security.MessageDigest
 
 class CoverCache(private val context: Context) {
     private val directory = File(context.cacheDir, "covers").apply { mkdirs() }
-    fun epub(bytes: ByteArray): Bitmap? {
+    fun epub(bytes: ByteArray, width: Int = 320, height: Int = 480): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth !in 1..20000 || bounds.outHeight !in 1..20000) return null
         var sample = 1
-        while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 480) sample *= 2
+        while (bounds.outWidth / sample > width || bounds.outHeight / sample > height) sample *= 2
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
-    fun pdf(uri: Uri): Bitmap? = context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+    fun pdf(uri: Uri, width: Int = 240, height: Int = 360): Bitmap? = context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
         // Descriptor access above may fail due to SAF permissions. Once opened, a
         // SecurityException from PdfRenderer means the PDF itself cannot be decoded
         // (for example password protection), not that the SAF grant was revoked.
@@ -28,7 +28,7 @@ class CoverCache(private val context: Context) {
             if (renderer.pageCount == 0) return@use null
             renderer.openPage(0).use { page ->
                 require(page.width > 0 && page.height > 0)
-                val scale = minOf(240f / page.width, 360f / page.height)
+                val scale = minOf(width.toFloat() / page.width, height.toFloat() / page.height)
                 val bitmap = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
                 try {
                     bitmap.eraseColor(Color.WHITE)

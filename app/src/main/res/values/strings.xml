@@ -45,6 +45,8 @@
     <string name="app_name">KoboStyle 書房</string>
     <string name="home">首頁</string>
     <string name="library">全部書籍</string>
+    <string name="comics">漫畫</string>
+    <string name="mihon_unavailable">無法開啟 Mihon，請確認已安裝，並在 BOOX 應用中解除凍結。</string>
     <string name="apps">應用程式</string>
     <string name="settings">更多</string>
     <string name="continue_reading">繼續閱讀</string>

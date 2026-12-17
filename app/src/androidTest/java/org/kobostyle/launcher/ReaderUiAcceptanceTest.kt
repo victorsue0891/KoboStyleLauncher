@@ -103,6 +103,8 @@ class ReaderUiAcceptanceTest {
             }
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             SystemClock.sleep(1000)
+            click(R.string.settings)
+            instrumentation.waitForIdleSync()
             click(R.string.library)
             awaitCount(5)
             scenario.onActivity { assertTrue((shelf(it).layoutManager as GridLayoutManager).spanCount >= 2) }
