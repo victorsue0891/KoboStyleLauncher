@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +33,7 @@ class ScanTraversalTest {
         var textFiles = 0
         var failure: RuntimeException? = null
         var modified = 100L
+        var includeBook = true
         var denyRead = false
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
             if (denyRead) throw SecurityException("Synthetic document denial")
@@ -46,7 +48,7 @@ class ScanTraversalTest {
                 failure?.let { throw it }
                 repeat(textFiles) { result.addRow(arrayOf<Any>("root/text-$it", "text-$it.txt", "text/plain", 1L, 100L)) }
                 // Oversized synthetic PDF avoids opening any real file; still indexed with fallback.
-                result.addRow(arrayOf<Any>("root/new", "new.pdf", "application/pdf", Long.MAX_VALUE, modified))
+                if (includeBook) result.addRow(arrayOf<Any>("root/new", "new.pdf", "application/pdf", Long.MAX_VALUE, modified))
             } else {
                 result.addRow(arrayOf<Any>("root", "root", DocumentsContract.Document.MIME_TYPE_DIR, 0L, 100L))
             }
@@ -74,6 +76,86 @@ class ScanTraversalTest {
     private fun book() = Book(LibraryRepository.identity(authority, "root/new"),
         DocumentsContract.buildDocumentUriUsingTree(root, "root/new").toString(), root.toString(),
         "root/new", "Cached title", "Author", "application/pdf", 100, Long.MAX_VALUE, lastOpenedAt = 123)
+
+    @Test fun folderRefreshFindsAdditionsAndRestoresHistoryWithoutScanningOtherSources() = fixture { dao, provider, context ->
+        context.getSharedPreferences("spirits_v4", 0).edit().putBoolean("feature.meow_spirits_v4", true).commit()
+        val other = Source("content://other/tree/books", true)
+        dao.saveSource(other)
+        val untouched = book().copy(identity = "other", sourceUri = other.uri, lastOpenedAt = 0)
+        dao.index(untouched)
+        val repository = LibraryRepository(context, dao)
+        var result = ScanProgress()
+        suspend fun refresh() = repository.scan(root.toString()) { result = it }
+        provider.includeBook = false
+        refresh()
+        assertEquals(FolderResult(0, 0, 0), result.folderResult)
+        provider.includeBook = true
+        refresh()
+        assertEquals(FolderResult(1, 0, 1), result.folderResult)
+        dao.opened(book().identity, 123)
+        val cached = dao.book(book().identity)
+        refresh()
+        assertEquals(FolderResult(0, 0, 1), result.folderResult)
+        assertEquals(cached, dao.book(book().identity))
+        provider.includeBook = false
+        refresh()
+        assertEquals(FolderResult(0, 1, 0), result.folderResult)
+        assertEquals(listOf(untouched), dao.observeBooks().first())
+        assertEquals(123L, dao.book(book().identity)!!.lastOpenedAt)
+        provider.includeBook = true
+        refresh()
+        assertEquals(123L, dao.book(book().identity)!!.lastOpenedAt)
+        assertEquals(2, dao.observeBooks().first().size)
+        assertTrue(other in dao.sources())
+        assertEquals(untouched, dao.book(untouched.identity))
+    }
+
+    @Test fun incompleteFolderRefreshDoesNotHideUnvisitedBooks() = fixture { dao, provider, context ->
+        val existing = book().copy(identity = "old", documentId = "root/old", lastOpenedAt = 0)
+        dao.index(existing)
+        val repository = LibraryRepository(context, dao)
+        try {
+            repository.scan(root.toString()) { if (it.running) throw kotlinx.coroutines.CancellationException() }
+            fail("Expected cancellation")
+        } catch (_: kotlinx.coroutines.CancellationException) { }
+        assertEquals(existing, dao.book(existing.identity))
+        provider.failure = IllegalStateException("offline")
+        repository.scan(root.toString()) { assertNull(it.folderResult) }
+        assertEquals("scan_error", dao.sources().single().status)
+        assertEquals(existing, dao.book(existing.identity))
+    }
+
+    @Test fun folderRefreshRechecksChangedBooksAndReplacesOnlyItsOwnCheckpoint() = fixture { dao, provider, context ->
+        context.getSharedPreferences("spirits_v4", 0).edit().putBoolean("feature.meow_spirits_v4", true).commit()
+        val uri = root.toString()
+        val cached = book().copy(displayName = "new.pdf", scanToken = "previous", lastOpenedAt = 0)
+        dao.index(cached)
+        val other = ScanJob("another", "unrelated")
+        dao.saveJob(other)
+        dao.saveJob(ScanJob(uri, "stale"))
+        val repository = LibraryRepository(context, dao)
+        repository.scan(uri) { }
+        assertEquals(cached, dao.book(cached.identity))
+        assertNull(dao.scanJob(uri))
+        assertEquals(other, dao.scanJob(other.source))
+        provider.modified++
+        repository.scan(uri) { }
+        val changed = dao.book(cached.identity)!!
+        assertEquals(provider.modified, changed.lastModified)
+        assertEquals("new", changed.title)
+        assertEquals("metadata_error", changed.scanStatus)
+    }
+
+    @Test fun folderRefreshAtLimitKeepsOldPathsAndReportsIncompleteScan() = fixture { dao, provider, context ->
+        val prior = book().copy(lastOpenedAt = 0)
+        dao.index(prior)
+        provider.textFiles = 5
+        var result = ScanProgress()
+        LibraryRepository(context, dao, 5).scan(root.toString()) { result = it }
+        assertTrue(result.limited)
+        assertNull(result.folderResult)
+        assertEquals(prior, dao.book(prior.identity))
+    }
 
     @Test fun mixedFolderAboveOldLimitIncludesNewBook() = fixture { dao, provider, context ->
         provider.textFiles = 15_000

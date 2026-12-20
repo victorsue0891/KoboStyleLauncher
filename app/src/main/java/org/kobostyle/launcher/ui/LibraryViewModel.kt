@@ -41,12 +41,12 @@ class LibraryViewModel @JvmOverloads constructor(
             finally { progress.value = progress.value.copy(running = false) }
         }
     }
-    fun scan() {
+    fun scan(folderUri: String? = null) {
         if (work?.isActive == true) return
         work = viewModelScope.launch {
             message.value = null
             progress.value = ScanProgress(running = true)
-            try { repository.scan { progress.value = it } }
+            try { repository.scan(folderUri) { progress.value = it } }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message.value = R.string.source_error }
             finally { progress.value = progress.value.copy(running = false) }

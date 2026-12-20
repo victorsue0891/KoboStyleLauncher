@@ -39,7 +39,7 @@ class PagedCatalog(private val library: LibraryDao, private val dao: SpiritDao) 
             for (change in changes) {
                 currentCoroutineContext().ensureActive()
                 val book = library.book(change.identity)
-                if (book == null) removed += change.identity else entries += project(book)
+                if (book == null || book.scanToken == MISSING_TOKEN) removed += change.identity else entries += project(book)
             }
             dao.applyCatalog(entries, removed)
             library.acknowledge(changes)

@@ -17,6 +17,12 @@ data class Book(
 @Entity(tableName = "sources")
 data class Source(@PrimaryKey val uri: String, val tree: Boolean, val status: String = "ok")
 
+data class ScannedFile(val documentId: String, val displayName: String, val mime: String,
+    val size: Long, val lastModified: Long, val scanStatus: String)
+
+// A completed listing proved the path is gone. Keep its history distinct from a temporary loss of access.
+const val MISSING_TOKEN = "missing"
+
 @Entity(tableName = "catalog_changes")
 data class CatalogChange(@PrimaryKey val identity: String, val revision: String)
 @Entity(tableName = "scan_jobs")
@@ -43,7 +49,7 @@ abstract class LibraryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopicMetadata(metadata: TopicMetadata)
     @Query("SELECT * FROM topic_research WHERE topicId=:topic AND bookId=:book") abstract suspend fun topicResearch(topic: String, book: String): TopicResearch?
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveTopicResearch(research: TopicResearch)
-    @Query("SELECT * FROM books WHERE identity > :after ORDER BY identity LIMIT 50") abstract suspend fun page(after: String): List<Book>
+    @Query("SELECT * FROM books WHERE identity > :after AND scanToken != '$MISSING_TOKEN' ORDER BY identity LIMIT 50") abstract suspend fun page(after: String): List<Book>
     @Query("SELECT * FROM catalog_changes ORDER BY identity LIMIT 50") abstract suspend fun changes(): List<CatalogChange>
     @Query("DELETE FROM catalog_changes WHERE identity = :id AND revision = :revision") abstract suspend fun ack(id: String, revision: String)
     @Transaction open suspend fun acknowledge(changes: List<CatalogChange>) { changes.forEach { ack(it.identity, it.revision) } }
@@ -65,7 +71,7 @@ abstract class LibraryDao {
     @Transaction open suspend fun completeScan(source: String, token: String) {
         markMissing(source, token); clearNodes(source); clearJob(source)
     }
-    @Query("SELECT * FROM books ORDER BY lastOpenedAt DESC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM books WHERE scanToken != '$MISSING_TOKEN' ORDER BY lastOpenedAt DESC, title COLLATE NOCASE ASC")
     abstract fun observeBooks(): Flow<List<Book>>
     @Query("SELECT * FROM sources") abstract fun observeSources(): Flow<List<Source>>
     @Query("SELECT * FROM sources") abstract suspend fun sources(): List<Source>
@@ -81,8 +87,17 @@ abstract class LibraryDao {
     @Query("UPDATE books SET lastOpenedAt = :time WHERE identity = :id") abstract suspend fun opened(id: String, time: Long)
     @Query("UPDATE books SET scanStatus = :status WHERE sourceUri = :source") abstract suspend fun sourceStatus(source: String, status: String)
     @Query("UPDATE books SET scanStatus = :status WHERE identity = :id") abstract suspend fun bookStatus(id: String, status: String)
-    @Query("UPDATE books SET scanStatus = 'unavailable' WHERE sourceUri = :source AND scanToken != :token")
+    @Query("UPDATE books SET scanStatus = 'unavailable', scanToken = '$MISSING_TOKEN' WHERE sourceUri = :source AND scanToken != :token AND scanToken != '$MISSING_TOKEN'")
     abstract suspend fun markMissing(source: String, token: String)
+    @Query("SELECT documentId, displayName, mime, size, lastModified, scanStatus FROM books WHERE sourceUri = :source AND scanToken != '$MISSING_TOKEN'")
+    abstract suspend fun scannedFiles(source: String): List<ScannedFile>
+    @Query("UPDATE books SET scanStatus = 'unavailable', scanToken = '$MISSING_TOKEN' WHERE sourceUri = :source AND documentId IN (:ids)")
+    protected abstract suspend fun markMissingFiles(source: String, ids: List<String>)
+    @Transaction open suspend fun finishFolder(source: String, missing: Set<String>) {
+        missing.chunked(500).forEach { markMissingFiles(source, it) }
+        clearNodes(source)
+        clearJob(source)
+    }
 }
 @Database(entities = [Book::class, Source::class, CatalogChange::class, ScanJob::class, ScanNode::class, TopicShelf::class, TopicDecision::class, TopicMetadata::class, TopicResearch::class, TopicAttempt::class], version = 5, exportSchema = true)
 abstract class LibraryDatabase : RoomDatabase() {

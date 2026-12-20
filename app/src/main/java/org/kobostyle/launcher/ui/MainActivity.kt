@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.*
@@ -419,8 +420,11 @@ open class MainActivity : ComponentActivity() {
         val sources = model.sources.value
         progress.text = message?.let { getString(it) } ?: if (p.running) {
             getString(R.string.scanning, p.books, p.failures)
+        } else if (p.folderResult != null) {
+            val result = p.folderResult
+            getString(R.string.folder_done, p.books, result.added, result.removed, result.fallback, p.failures)
         } else {
-            getString(R.string.scan_done, p.books)
+            getString(R.string.scan_done, p.books, p.failures)
         }
         if (p.limited) progress.append("\n" + getString(R.string.scan_limit))
         val lost = sources.count { it.status == "reauthorize" }
@@ -429,9 +433,15 @@ open class MainActivity : ComponentActivity() {
             getString(R.string.sources, sources.size, lost).takeIf { lost > 0 },
             getString(R.string.source_scan_error).takeIf { scanError }
         ).joinToString("\n")
-        progress.visibility = if (message != null || p.running || (page == "library" && (p.books > 0 || p.failures > 0))) View.VISIBLE else View.GONE
+        progress.visibility = if (message != null || p.running || (page == "library" && (p.folderResult != null || p.limited || p.books > 0 || p.failures > 0))) View.VISIBLE else View.GONE
         sourceStatus.visibility = if (page == "library" && (lost > 0 || scanError)) View.VISIBLE else View.GONE
-        libraryActions.forEach { it.isEnabled = !p.running || it.tag == "cancel"; if (it.tag == "cancel") it.visibility = if (p.running) View.VISIBLE else View.GONE }
+        libraryActions.forEach {
+            it.isEnabled = !p.running || it.tag == "cancel"
+            when (it.tag) {
+                "cancel" -> it.visibility = if (p.running) View.VISIBLE else View.GONE
+                "rescan" -> it.visibility = if (p.running) View.GONE else View.VISIBLE
+            }
+        }
         scanButton.isEnabled = !p.running; scanButton.imageAlpha = if (p.running) 100 else 255
     }
     private fun render() {
@@ -452,6 +462,7 @@ open class MainActivity : ComponentActivity() {
         if (page == "library") {
             libraryActions += button(getString(R.string.add_folder)) { pick(true) }
             libraryActions += button(getString(R.string.add_files)) { pick(false) }
+            libraryActions += button(getString(R.string.rescan_folder)) { rescanFolder() }.apply { tag = "rescan" }
             libraryActions += button(getString(R.string.cancel)) { model.cancel() }.apply { tag = "cancel" }
             libraryActions.forEach { actions.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) }) }
         }
@@ -475,6 +486,19 @@ open class MainActivity : ComponentActivity() {
             }
             .setNeutralButton(R.string.show_all) { _, _ -> if (authors) { authorQuery = ""; navigate("authors") } else navigate("library") }
             .setNegativeButton(android.R.string.cancel, null).show()
+    }
+    private fun rescanFolder() {
+        val folders = model.sources.value.filter { it.tree }
+        when (folders.size) {
+            0 -> toast(R.string.add_folder_first)
+            1 -> model.scan(folders.single().uri)
+            else -> {
+                val labels = folders.map { DocumentsContract.getTreeDocumentId(Uri.parse(it.uri)) }.toTypedArray()
+                AlertDialog.Builder(this).setTitle(R.string.rescan_folder)
+                    .setItems(labels) { _, i -> model.scan(folders[i].uri) }
+                    .setNegativeButton(android.R.string.cancel, null).show()
+            }
+        }
     }
     private fun pick(tree: Boolean) {
         choosingTree = tree

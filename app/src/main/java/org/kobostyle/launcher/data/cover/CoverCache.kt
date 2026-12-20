@@ -53,9 +53,11 @@ class CoverCache(private val context: Context) {
         } finally { input.recycle(); gray.recycle() }
     }
     private fun trim() {
-        val files = directory.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
+        val files = directory.listFiles() ?: return
         var bytes = files.sumOf { it.length() }
-        for (file in files) {
+        if (bytes <= 32L * 1024 * 1024) return
+        // Read the timestamp once per thumbnail, not once per comparison during sorting.
+        for ((file, _) in files.map { it to it.lastModified() }.sortedBy { it.second }) {
             if (bytes <= 32L * 1024 * 1024) break
             val length = file.length()
             if (file.delete()) bytes -= length

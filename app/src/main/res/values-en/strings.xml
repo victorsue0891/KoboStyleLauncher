@@ -50,7 +50,10 @@
     <string name="empty">Your library is ready. Add EPUB/PDF books or a book folder in Library.</string>
     <string name="no_recent">No open events yet. Choose a book below.</string><string name="bookshelf">My bookshelf</string>
     <string name="add_folder">Add folder</string><string name="add_files">Add books</string><string name="scan">Rescan</string><string name="cancel">Cancel scan</string>
-    <string name="scanning">Scanning — Books: %1$d; Failures: %2$d</string><string name="scan_done">Scan finished — Books: %1$d</string>
+    <string name="rescan_folder">Rescan folder</string>
+    <string name="add_folder_first">Use “Add folder” to select a book folder first.</string>
+    <string name="folder_done">Scanned %1$d books, added %2$d, removed %3$d from shelf\nUsing filenames for %4$d books, %5$d failures</string>
+    <string name="scanning">Scanning — Books: %1$d; Failures: %2$d</string><string name="scan_done">Scan finished — %1$d books, %2$d failures</string>
     <string name="scan_cancelled">Scan cancelled. Imported books are retained.</string>
     <string name="source_error">Source unavailable. Select the folder/book again to reauthorize, or reconnect the card.</string>
     <string name="source_scan_error">Some folders could not be scanned. Check storage availability and rescan.</string>

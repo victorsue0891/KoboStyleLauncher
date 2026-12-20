@@ -29,6 +29,24 @@ class SpiritDataTest {
         repo = SpiritRepository(db, library.library())
     }
     @After fun close() { db.close(); library.close() }
+    @Test fun missingPathsLeavePagedShelfAndReturnWithHistory() = runBlocking {
+        val dao = library.library()
+        val catalog = PagedCatalog(dao, db.dao())
+        val book = sampleBook(1)
+        dao.index(book)
+        dao.opened(book.identity, 123)
+        catalog.sync()
+        assertEquals(1, catalog.page().count)
+        dao.finishFolder(book.sourceUri, setOf(book.documentId))
+        catalog.sync()
+        assertEquals(0, catalog.page().count)
+        assertTrue(catalog.categories().isEmpty())
+        catalog.sync()
+        assertEquals(0, catalog.page().count)
+        dao.index(book)
+        catalog.sync()
+        assertEquals(123L, catalog.page().books.single().lastOpenedAt)
+    }
     private fun section(id: String, chapter: Int, content: String) = JSONObject().put("sectionId", id).put("chapterOrder", chapter).put("title", "合成章節 $chapter")
         .put("content", content).put("contentSha256", digest(content))
     private fun pack(sections: JSONArray = JSONArray().put(section("c1", 1, "探索科學方法與觀察。"))) = JSONObject()

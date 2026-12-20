@@ -7,13 +7,16 @@ import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import org.kobostyle.launcher.data.db.*
 import org.kobostyle.launcher.data.metadata.EpubParser
+import org.kobostyle.launcher.data.metadata.EpubMetadata
 import org.kobostyle.launcher.data.cover.CoverCache
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
-data class ScanProgress(val books: Int = 0, val failures: Int = 0, val running: Boolean = false, val limited: Boolean = false)
+data class ScanProgress(val books: Int = 0, val failures: Int = 0, val running: Boolean = false, val limited: Boolean = false,
+    val folderResult: FolderResult? = null)
+data class FolderResult(val added: Int, val removed: Int, val fallback: Int)
 class LibraryRepository(
     private val context: Context,
     val dao: LibraryDao,
@@ -50,6 +53,7 @@ class LibraryRepository(
                 val result = mutableListOf<Document>()
                 val cursor = resolver.query(uri, columns, null, null, null, signal) ?: error("Provider unavailable")
                 cursor.use {
+                    check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) && !it.extras.containsKey(DocumentsContract.EXTRA_ERROR))
                     while (it.moveToNext()) {
                         ensureActive()
                         if (result.size >= remaining) throw ScanLimitException()
@@ -62,22 +66,32 @@ class LibraryRepository(
             } finally { watcher.cancelAndJoin() }
         }
     }
-    suspend fun scan(progress: (ScanProgress) -> Unit) = withContext(Dispatchers.IO) {
-        if (context.getSharedPreferences("spirits_v4", 0).getBoolean("feature.meow_spirits_v4", false)) {
+    suspend fun scan(folderUri: String? = null, progress: (ScanProgress) -> Unit) = withContext(Dispatchers.IO) {
+        if (folderUri == null && context.getSharedPreferences("spirits_v4", 0).getBoolean("feature.meow_spirits_v4", false)) {
             checkpointScan(progress); return@withContext
         }
         var count = 0; var failures = 0; var visitedCount = 0; var limited = false
-        refreshAccess()
-        for (source in dao.sources()) {
+        var result: FolderResult? = null
+        // A manual folder refresh must enumerate from the root, even if an older scan was paused.
+        val sources = if (folderUri == null) {
+            refreshAccess()
+            dao.sources()
+        } else listOf(dao.sources().single { it.tree && it.uri == folderUri })
+        for (source in sources) {
             ensureActive()
             val root = Uri.parse(source.uri)
-            if (!resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }) { failures++; continue }
             val scanToken = java.util.UUID.randomUUID().toString()
             var complete = true
             try {
+                if (!resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }) throw SecurityException()
                 val queue = ArrayDeque<Pair<Document, Int>>()
                 val rootDoc = if (source.tree) DocumentsContract.buildDocumentUriUsingTree(root, DocumentsContract.getTreeDocumentId(root)) else root
-                query(rootDoc, if (source.tree) root else null, maxDocuments).forEach { queue.addLast(it to 0) }
+                val start = query(rootDoc, if (source.tree) root else null, maxDocuments).single()
+                if (source.tree) check(start.mime == DocumentsContract.Document.MIME_TYPE_DIR)
+                queue.addLast(start to 0)
+                val remaining = if (folderUri != null) dao.scannedFiles(source.uri).associateByTo(hashMapOf()) { it.documentId } else null
+                var added = 0
+                var fallback = 0
                 // The root is readable again. Do not retain a stale reauthorization warning
                 // while an incomplete rescan is restoring the individual book states.
                 dao.saveSource(source.copy(status = "partial"))
@@ -94,17 +108,33 @@ class LibraryRepository(
                         continue
                     }
                     val mime = supportedMime(doc.mime, doc.name) ?: continue
+                    val prior = remaining?.remove(doc.id)
+                    // Keep unchanged entries (including filename fallbacks) out of the catalog change log.
+                    if (prior != null && (prior.scanStatus == "ok" || prior.scanStatus == "metadata_error") &&
+                        doc.size > 0 && doc.modified > 0 && prior.size == doc.size && prior.lastModified == doc.modified &&
+                        prior.displayName == doc.name && prior.mime == mime) {
+                        if (prior.scanStatus == "metadata_error") fallback++
+                        count++
+                        if (count % 100 == 0) progress(ScanProgress(count, failures, true))
+                        continue
+                    }
                     val identity = identity(doc.uri.authority.orEmpty(), doc.id)
                     try {
                         val book = metadata(doc, source, identity, mime)
                         dao.index(book.copy(scanToken = scanToken))
-                        if (book.scanStatus != "ok") failures++
+                        if (remaining != null && prior == null) added++
+                        if (remaining != null && book.scanStatus == "metadata_error") fallback++
+                        else if (book.scanStatus != "ok") failures++
                         count++
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { failures++; dao.bookStatus(identity, "unavailable") }
                     progress(ScanProgress(count, failures, true, limited))
                 }
-                if (complete) dao.markMissing(source.uri, scanToken)
+                if (complete && remaining != null) {
+                    ensureActive()
+                    dao.finishFolder(source.uri, remaining.keys)
+                    result = FolderResult(added, remaining.size, fallback)
+                } else if (complete) dao.markMissing(source.uri, scanToken)
                 dao.saveSource(source.copy(status = if (complete) "ok" else "partial"))
             } catch (e: CancellationException) { throw e }
             catch (_: ScanLimitException) {
@@ -124,7 +154,7 @@ class LibraryRepository(
             }
             if (limited) break
         }
-        progress(ScanProgress(count, failures, false, limited))
+        progress(ScanProgress(count, failures, false, limited, result))
     }
     /** A paused source is resumed only by a later explicit scan action, never at startup. */
     private suspend fun checkpointScan(progress: (ScanProgress) -> Unit) {
@@ -196,6 +226,38 @@ class LibraryRepository(
         }
         progress(ScanProgress(total, failures, false))
     }
+    private suspend fun readEpub(doc: Document): EpubMetadata {
+        require(doc.size <= EpubParser.MAX_ARCHIVE)
+        // ZipFile needs a File. Use only the live read-only SAF descriptor when it can be
+        // reopened, so a folder refresh doesn't copy every changed book to internal storage.
+        if (doc.uri.authority == "com.android.externalstorage.documents" && doc.size > 0) {
+            resolver.openFileDescriptor(doc.uri, "r")?.use { descriptor ->
+                val file = File("/proc/self/fd/${descriptor.fd}")
+                if (file.canRead() && file.length() == doc.size) {
+                    try { return EpubParser.parse(file) }
+                    catch (_: java.io.FileNotFoundException) { /* Fall back to the SAF stream. */ }
+                }
+            }
+        }
+        val temp = File.createTempFile("epub-", ".zip", context.cacheDir)
+        try {
+            requireNotNull(resolver.openInputStream(doc.uri)).use { stream ->
+                temp.outputStream().use { out ->
+                    var total = 0L
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        require(total <= EpubParser.MAX_ARCHIVE)
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            return EpubParser.parse(temp)
+        } finally { temp.delete() }
+    }
     private suspend fun metadata(doc: Document, source: Source, id: String, mime: String): Book {
         val cached = dao.book(id)
         if (cached != null && doc.modified > 0 && doc.size > 0 &&
@@ -216,30 +278,11 @@ class LibraryRepository(
         var author = ""; var cover: String? = null; var status = "ok"
         try {
             if (mime == "application/epub+zip") {
-                require(doc.size <= EpubParser.MAX_ARCHIVE)
-                val temp = File.createTempFile("epub-", ".zip", context.cacheDir)
-                try {
-                    resolver.openInputStream(doc.uri).use { stream ->
-                        requireNotNull(stream)
-                        temp.outputStream().use { out ->
-                            var total = 0L
-                            val buffer = ByteArray(16384)
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = stream.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                require(total <= EpubParser.MAX_ARCHIVE)
-                                out.write(buffer, 0, read)
-                            }
-                        }
-                    }
-                    val parsed = EpubParser.parse(temp)
-                    title = parsed.title?.takeIf { it.isNotBlank() } ?: title
-                    author = parsed.author.orEmpty()
-                    dao.saveTopicMetadata(org.kobostyle.launcher.topics.TopicMetadata(id, doc.modified, doc.size, parsed.subjects, parsed.description))
-                    parsed.cover?.let { bytes -> covers.epub(bytes)?.let { cover = covers.store(id, it) } }
-                } finally { temp.delete() }
+                val parsed = readEpub(doc)
+                title = parsed.title?.takeIf { it.isNotBlank() } ?: title
+                author = parsed.author.orEmpty()
+                dao.saveTopicMetadata(org.kobostyle.launcher.topics.TopicMetadata(id, doc.modified, doc.size, parsed.subjects, parsed.description))
+                parsed.cover?.let { bytes -> covers.epub(bytes)?.let { cover = covers.store(id, it) } }
             } else {
                 // PdfRenderer exposes no title/author API. Use the SAF filename honestly.
                 require(doc.size <= 256L * 1024 * 1024)
