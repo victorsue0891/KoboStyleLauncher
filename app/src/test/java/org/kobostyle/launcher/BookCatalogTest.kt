@@ -48,6 +48,8 @@ class BookCatalogTest {
         val catalog = BookCatalog(listOf(a, b))
         assertEquals(listOf(a), catalog.select(category = "小說", query = "不同"))
         assertEquals(listOf(a), catalog.select(query = "author a"))
+        assertEquals(listOf(a, b), catalog.select(query = "內嵌作者"))
+        assertEquals(listOf(a), catalog.select(query = a.displayName))
         assertEquals(listOf(a), catalog.select(recent = true))
         assertTrue(catalog.select(category = "心理", query = "author a").isEmpty())
     }

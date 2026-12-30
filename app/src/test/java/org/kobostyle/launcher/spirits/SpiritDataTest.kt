@@ -29,6 +29,26 @@ class SpiritDataTest {
         repo = SpiritRepository(db, library.library())
     }
     @After fun close() { db.close(); library.close() }
+    @Test fun addedBookSearchMatchesDisplayTitleFilenameAndBothAuthors() = runBlocking {
+        val dao = library.library()
+        val catalog = PagedCatalog(dao, db.dao())
+        val book = sampleBook(88).copy(displayName = "[文學]-海上記事-筆名.epub",
+            title = "海邊的回憶錄", author = "本名作者")
+        dao.index(sampleBook(1))
+        catalog.sync()
+        assertEquals(0, catalog.page(CatalogFilter(query = book.title)).count)
+        dao.index(book)
+        catalog.sync()
+        for (q in listOf("回憶錄", "回憶", "海上記事", "本名作者", "筆名", book.displayName, "海")) {
+            val page = catalog.page(CatalogFilter(query = q))
+            assertEquals(q, 1, page.count)
+            assertEquals(book.identity, page.books.single().identity)
+        }
+        assertEquals(0, catalog.page(CatalogFilter(query = book.title, category = "小說")).count)
+        dao.finishFolder(book.sourceUri,setOf(book.documentId))
+        catalog.sync()
+        assertEquals(0, catalog.page(CatalogFilter(query = book.title)).count)
+    }
     @Test fun missingPathsLeavePagedShelfAndReturnWithHistory() = runBlocking {
         val dao = library.library()
         val catalog = PagedCatalog(dao, db.dao())

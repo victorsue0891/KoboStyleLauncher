@@ -33,7 +33,10 @@
     <string name="invite_books">Find a home for your books</string>
     <string name="make_it_yours">Make room for reading</string>
     <string name="search_books">Search books</string>
-    <string name="search_hint">Title or author</string>
+    <string name="search_hint">Title, filename or author</string>
+    <string name="scan_listing">Reading folder contents…</string>
+    <string name="scan_indexing">Scanned %1$d books. Updating search index…</string>
+    <string name="index_update_error">Books saved. Reopen the library to retry updating the search index.</string>
     <string name="search_action">Search</string>
     <string name="search_results">Search: %1$s</string>
     <string name="show_all">Show all books</string>

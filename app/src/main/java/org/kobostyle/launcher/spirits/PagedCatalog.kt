@@ -50,18 +50,27 @@ class PagedCatalog(private val library: LibraryDao, private val dao: SpiritDao) 
         return CatalogEntry(book.identity, parts.title ?: book.title, parts.author ?: book.author, parts.category.orEmpty(),
             book.lastOpenedAt, book.scanStatus != "unavailable" && !LocalCurator.isAcceptanceFixture(book), bookVersion(book))
     }
-    private fun where(filter: CatalogFilter): Pair<String, List<Any?>> {
+    private suspend fun where(filter: CatalogFilter): Pair<String, List<Any?>> {
         val clauses = mutableListOf<String>(); val args = mutableListOf<Any?>()
         filter.category?.let { clauses += "category = ?"; args += it }
         filter.author?.let { clauses += "author = ?"; args += it }
         if (filter.recent) clauses += "lastOpened > 0"
         val query = filter.query.trim().take(200)
         if (query.isNotEmpty()) {
+            val matches = mutableListOf<String>()
             // Trigram MATCH supports CJK substring search. Short terms use bounded SQL substring fallback.
             if (query.codePointCount(0, query.length) >= 3) {
-                clauses += "identity IN (SELECT identity FROM catalog_fts WHERE catalog_fts MATCH ?)"
+                matches += "identity IN (SELECT identity FROM catalog_fts WHERE catalog_fts MATCH ?)"
                 args += "\"${query.replace("\"", "\"\"")}\""
-            } else { clauses += "(instr(lower(title),lower(?))>0 OR instr(lower(author),lower(?))>0)"; args += query; args += query }
+            } else { matches += "instr(lower(title),lower(?))>0 OR instr(lower(author),lower(?))>0"; args += query; args += query }
+            // The two databases are separate. Bind the matching keys as a single parameter
+            // to bundled SQLite so broad searches don't hit the SQL variable limit.
+            val ids = library.matchingBookIds(query)
+            if (ids.isNotEmpty()) {
+                matches += "identity IN (SELECT value FROM json_each(?))"
+                args += org.json.JSONArray(ids).toString()
+            }
+            clauses += matches.joinToString(" OR ", "(", ")")
         }
         return (if (clauses.isEmpty()) "1" else clauses.joinToString(" AND ")) to args
     }

@@ -1,5 +1,20 @@
 # 測試計畫與驗收紀錄
 
+## 2026-12-30 Leaf2 重掃後搜尋新書
+
+1. 比對已授權的 microSD 資料夾與書庫，實際有 14,773 本 EPUB，書庫收錄 14,725 本。舊版手動重掃指定資料夾就補齊了 48 本，無法確認最初漏掃的原因。其中 35 本的內嵌書名與檔名解析結果不同。
+2. 在主機重現兩種情況並加入回歸測試。全來源掃描中斷後，在已列舉的目錄新增檔案，再刷新應能找到新書。書名或作者與檔名不同時，兩組資料都應該能搜到同一本書。
+3. 安裝新版後，逐本用檔名解析出的書名及書庫顯示的書名查詢，比對回傳的文件識別碼。48 本共 96 次全部命中，無付費呼叫。
+4. 用新版再次重掃同一資料夾，掃描 14,773 本，新增、移出及失敗均為 0。158 本沿用檔名。全部來源共 14,798 筆，書庫與全文索引一致，31 筆原有開啟紀錄未變。
+
+主機測試 167 項全部通過，Lint 回報 0 個錯誤、72 個警告。兩個 Debug APK 均建置成功。實機測試 1 項通過。測試用的 `$hashes` 由 1 至 100 筆目標文件 ID 的 UTF-8 SHA-256 小寫十六進位摘要以逗號串接，僅在本機準備。執行前先安裝兩個 APK 並完成書庫索引同步。
+
+```powershell
+. .\scripts\use_local_tools.ps1
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --continue --offline --console plain
+& "$env:ANDROID_HOME\platform-tools\adb.exe" shell am instrument -w -e verifyDocumentHashes $hashes -e class org.kobostyle.launcher.RescanSearchDeviceTest org.kobostyle.launcher.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 2026-12-20 Leaf2 單一資料夾重掃
 
 從「更多 → 全部書籍 → 重掃資料夾」選擇已授權的 microSD 資料夾。實機測試涵蓋多來源選擇、掃描中取消、重新開始與分頁索引同步。

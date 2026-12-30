@@ -47,6 +47,7 @@ class BookCatalog(val books: List<Book>) {
         val candidates = when { category != null -> byCategory[category].orEmpty(); author != null -> byAuthor[author].orEmpty(); else -> books }
         return candidates.filter { book -> (!recent || book.lastOpenedAt > 0) &&
             (query.isBlank() || book.title.contains(query, true) || author(book).contains(query, true) ||
+                book.author.contains(query, true) || BookFilename.name(book).contains(query, true) ||
                 parsed[book.identity]?.title?.contains(query, true) == true) }
     }
 }

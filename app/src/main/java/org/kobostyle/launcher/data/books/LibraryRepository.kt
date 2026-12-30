@@ -15,7 +15,7 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class ScanProgress(val books: Int = 0, val failures: Int = 0, val running: Boolean = false, val limited: Boolean = false,
-    val folderResult: FolderResult? = null)
+    val folderResult: FolderResult? = null, val indexing: Boolean = false)
 data class FolderResult(val added: Int, val removed: Int, val fallback: Int)
 class LibraryRepository(
     private val context: Context,
@@ -70,6 +70,9 @@ class LibraryRepository(
         if (folderUri == null && context.getSharedPreferences("spirits_v4", 0).getBoolean("feature.meow_spirits_v4", false)) {
             checkpointScan(progress); return@withContext
         }
+        scanFresh(folderUri, retryFallback = folderUri == null, progress)
+    }
+    private suspend fun scanFresh(folderUri: String?, retryFallback: Boolean, progress: (ScanProgress) -> Unit) {
         var count = 0; var failures = 0; var visitedCount = 0; var limited = false
         var result: FolderResult? = null
         // A manual folder refresh must enumerate from the root, even if an older scan was paused.
@@ -78,7 +81,7 @@ class LibraryRepository(
             dao.sources()
         } else listOf(dao.sources().single { it.tree && it.uri == folderUri })
         for (source in sources) {
-            ensureActive()
+            coroutineContext.ensureActive()
             val root = Uri.parse(source.uri)
             val scanToken = java.util.UUID.randomUUID().toString()
             var complete = true
@@ -97,7 +100,7 @@ class LibraryRepository(
                 dao.saveSource(source.copy(status = "partial"))
                 val visited = hashSetOf<String>()
                 while (queue.isNotEmpty()) {
-                    ensureActive()
+                    coroutineContext.ensureActive()
                     val (doc, depth) = queue.removeFirst()
                     if (!visited.add(doc.id)) continue
                     if (++visitedCount > maxDocuments || depth > 32) { limited = true; complete = false; break }
@@ -110,7 +113,7 @@ class LibraryRepository(
                     val mime = supportedMime(doc.mime, doc.name) ?: continue
                     val prior = remaining?.remove(doc.id)
                     // Keep unchanged entries (including filename fallbacks) out of the catalog change log.
-                    if (prior != null && (prior.scanStatus == "ok" || prior.scanStatus == "metadata_error") &&
+                    if (prior != null && (prior.scanStatus == "ok" || (!retryFallback && prior.scanStatus == "metadata_error")) &&
                         doc.size > 0 && doc.modified > 0 && prior.size == doc.size && prior.lastModified == doc.modified &&
                         prior.displayName == doc.name && prior.mime == mime) {
                         if (prior.scanStatus == "metadata_error") fallback++
@@ -131,7 +134,7 @@ class LibraryRepository(
                     progress(ScanProgress(count, failures, true, limited))
                 }
                 if (complete && remaining != null) {
-                    ensureActive()
+                    coroutineContext.ensureActive()
                     dao.finishFolder(source.uri, remaining.keys)
                     result = FolderResult(added, remaining.size, fallback)
                 } else if (complete) dao.markMissing(source.uri, scanToken)
@@ -165,6 +168,19 @@ class LibraryRepository(
             val root = Uri.parse(source.uri)
             if (!resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }) { failures++; continue }
             var job = dao.scanJob(source.uri)
+            // A persisted queue is a snapshot, not a new directory listing. Resume by reusing
+            // committed metadata but enumerate the tree again, including already visited folders.
+            if (source.tree && (job != null || dao.hasScannedFiles(source.uri))) {
+                var end = ScanProgress()
+                scanFresh(source.uri, retryFallback = true) { p ->
+                    if (p.running) progress(p.copy(books = total + p.books, failures = failures + p.failures))
+                    else end = p
+                }
+                total += end.books
+                failures += end.failures
+                if (end.limited) { progress(ScanProgress(total, failures, false, true)); return }
+                continue
+            }
             try {
                 if (job == null) {
                     val rootUri = if (source.tree) DocumentsContract.buildDocumentUriUsingTree(root, DocumentsContract.getTreeDocumentId(root)) else root
@@ -186,6 +202,7 @@ class LibraryRepository(
                                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(root, node.id)
                                 val cursor = resolver.query(children, columns, null, null, null, signal) ?: error("Provider unavailable")
                                 cursor.use {
+                                    check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) && !it.extras.containsKey(DocumentsContract.EXTRA_ERROR))
                                     var observed = 0
                                     while (it.moveToNext()) {
                                         ensureActive()

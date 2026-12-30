@@ -31,7 +31,10 @@
     <string name="invite_books">讓好書住進書房</string>
     <string name="make_it_yours">依你的習慣閱讀</string>
     <string name="search_books">搜尋書籍</string>
-    <string name="search_hint">書名或作者</string>
+    <string name="search_hint">書名、檔名或作者</string>
+    <string name="scan_listing">正在讀取資料夾清單…</string>
+    <string name="scan_indexing">已掃描 %1$d 本，正在更新搜尋索引…</string>
+    <string name="index_update_error">書目已儲存，但搜尋索引尚未更新。請重新開啟書庫重試。</string>
     <string name="search_action">搜尋</string>
     <string name="search_results">搜尋：%1$s</string>
     <string name="show_all">顯示全部書籍</string>

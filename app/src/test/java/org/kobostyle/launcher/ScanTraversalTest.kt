@@ -240,6 +240,17 @@ class ScanTraversalTest {
         repository.scan { }
         assertNotEquals("ok", dao.book(book().identity)!!.scanStatus)
     }
+    @Test fun refreshAfterInterruptionIncludesFilesAddedAfterTheDirectoryWasListed() = fixture { dao, provider, context ->
+        context.getSharedPreferences("spirits_v4", 0).edit().putBoolean("feature.meow_spirits_v4", true).commit()
+        val source = root.toString()
+        dao.startScan(ScanJob(source,"old-listing"), ScanNode(source,"root",root.toString(),"root",
+            DocumentsContract.Document.MIME_TYPE_DIR,0,100,0,done = true))
+        provider.includeBook = true
+        LibraryRepository(context,dao).scan { }
+        assertNotNull(dao.book(book().identity))
+        assertNull(dao.scanJob(source))
+    }
+
     @Test fun v4CancelledScanResumesCheckpointAndPreservesHistory() = fixture { dao, provider, context ->
         context.getSharedPreferences("spirits_v4", 0).edit().putBoolean("feature.meow_spirits_v4", true).commit()
         provider.textFiles = 10

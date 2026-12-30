@@ -54,6 +54,12 @@ abstract class LibraryDao {
     @Query("DELETE FROM catalog_changes WHERE identity = :id AND revision = :revision") abstract suspend fun ack(id: String, revision: String)
     @Transaction open suspend fun acknowledge(changes: List<CatalogChange>) { changes.forEach { ack(it.identity, it.revision) } }
     @Query("SELECT COUNT(*) FROM books") abstract suspend fun count(): Int
+    // The paged catalog stores the parsed filename title/author. The tile can display a
+    // different embedded title. Search the original fields too, without loading Book objects.
+    @Query("""SELECT identity FROM books WHERE scanToken != '$MISSING_TOKEN' AND displayName != ''
+        AND (instr(lower(title),lower(:term)) > 0 OR instr(lower(author),lower(:term)) > 0
+             OR instr(lower(displayName),lower(:term)) > 0)""")
+    abstract suspend fun matchingBookIds(term: String): List<String>
     @Query("SELECT COUNT(*) FROM catalog_changes") abstract fun observeChanges(): Flow<Int>
     @Query("SELECT * FROM scan_jobs WHERE source = :source") abstract suspend fun scanJob(source: String): ScanJob?
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveJob(job: ScanJob)
@@ -91,6 +97,8 @@ abstract class LibraryDao {
     abstract suspend fun markMissing(source: String, token: String)
     @Query("SELECT documentId, displayName, mime, size, lastModified, scanStatus FROM books WHERE sourceUri = :source AND scanToken != '$MISSING_TOKEN'")
     abstract suspend fun scannedFiles(source: String): List<ScannedFile>
+    @Query("SELECT EXISTS(SELECT 1 FROM books WHERE sourceUri = :source AND scanToken != '')")
+    abstract suspend fun hasScannedFiles(source: String): Boolean
     @Query("UPDATE books SET scanStatus = 'unavailable', scanToken = '$MISSING_TOKEN' WHERE sourceUri = :source AND documentId IN (:ids)")
     protected abstract suspend fun markMissingFiles(source: String, ids: List<String>)
     @Transaction open suspend fun finishFolder(source: String, missing: Set<String>) {

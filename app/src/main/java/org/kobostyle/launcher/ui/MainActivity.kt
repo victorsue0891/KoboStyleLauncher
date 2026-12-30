@@ -138,6 +138,7 @@ open class MainActivity : ComponentActivity() {
     private var displayBooks: List<Book> = emptyList()
     private val v4 by lazy { spiritRuntime() }
     private val pagedCatalog by lazy { PagedCatalog(model.repository.dao, v4.database.dao()) }
+    private val scanIndex get() = if (v4.settings.enabled) pagedCatalog else null
     private var catalogJob: Job? = null
     private var catalogOffset = 0
     private var catalogTotal = 0
@@ -155,7 +156,7 @@ open class MainActivity : ComponentActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) result.data?.let { data ->
             val uris = data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } } ?: listOfNotNull(data.data)
-            model.add(uris, choosingTree, data.flags)
+            model.add(uris, choosingTree, data.flags, scanIndex)
         }
     }
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -193,7 +194,7 @@ open class MainActivity : ComponentActivity() {
         top.addView(wifiButton)
         batteryStatus = label("", 14f).apply { gravity = Gravity.CENTER; minWidth = dp(48); minimumHeight = dp(48) }
         top.addView(batteryStatus)
-        scanButton = iconButton(ReaderIcon.Kind.REFRESH, R.string.scan) { model.scan() }
+        scanButton = iconButton(ReaderIcon.Kind.REFRESH, R.string.scan) { model.scan(index = scanIndex) }
         top.addView(scanButton)
         top.addView(iconButton(ReaderIcon.Kind.SEARCH, R.string.search_books) { showSearch() })
         content.addView(top)
@@ -280,7 +281,11 @@ open class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.catalog.collect { catalog = it; displayBooks = it.books; renderList() } }
-                if (v4.settings.enabled) launch { model.repository.dao.observeChanges().debounce(500).collect { renderList() } }
+                if (v4.settings.enabled) launch {
+                    model.repository.dao.observeChanges().debounce(500).collect {
+                        if (!model.progress.value.running) renderList()
+                    }
+                }
                 if (v4.settings.enabled) launch { spirit.state.collect { if (page == "spirit") spiritPanel.render(it) } }
                 launch { discovery.state.collect { if (page == "librarian") desk.render(it) } }
                 launch { librarian.state.collect { if (page == "guide") librarianPanel.render(it, librarian.preferences.config()) } }
@@ -292,6 +297,7 @@ open class MainActivity : ComponentActivity() {
                         if (scanning && !running) {
                             discovery.invalidate()
                             if (page == "librarian") discovery.enter()
+                            if (page in setOf("library", "categories", "authors", "home")) renderList()
                         }
                         scanning = running
                     }
@@ -418,7 +424,11 @@ open class MainActivity : ComponentActivity() {
         val p = model.progress.value
         val message = model.message.value
         val sources = model.sources.value
-        progress.text = message?.let { getString(it) } ?: if (p.running) {
+        progress.text = message?.let { getString(it) } ?: if (p.indexing) {
+            getString(R.string.scan_indexing, p.books)
+        } else if (p.running && p.books == 0) {
+            getString(R.string.scan_listing)
+        } else if (p.running) {
             getString(R.string.scanning, p.books, p.failures)
         } else if (p.folderResult != null) {
             val result = p.folderResult
@@ -491,11 +501,11 @@ open class MainActivity : ComponentActivity() {
         val folders = model.sources.value.filter { it.tree }
         when (folders.size) {
             0 -> toast(R.string.add_folder_first)
-            1 -> model.scan(folders.single().uri)
+            1 -> model.scan(folders.single().uri, scanIndex)
             else -> {
                 val labels = folders.map { DocumentsContract.getTreeDocumentId(Uri.parse(it.uri)) }.toTypedArray()
                 AlertDialog.Builder(this).setTitle(R.string.rescan_folder)
-                    .setItems(labels) { _, i -> model.scan(folders[i].uri) }
+                    .setItems(labels) { _, i -> model.scan(folders[i].uri, scanIndex) }
                     .setNegativeButton(android.R.string.cancel, null).show()
             }
         }

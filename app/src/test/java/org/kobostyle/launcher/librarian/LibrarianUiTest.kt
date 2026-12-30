@@ -142,10 +142,11 @@ class LibrarianUiTest {
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         dialog.findViewById<EditText>(R.id.search_input).setText("合成作者")
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-        awaitTopic("20 本  ·  第 1 / 4 頁  ·  依書目線索推薦")
+        // The six extra books also have 合成作者 in their metadata under different filename authors.
+        awaitTopic("26 本  ·  第 1 / 5 頁  ·  依書目線索推薦")
         shot("find")
         press("下一頁")
-        awaitTopic("20 本  ·  第 2 / 4 頁  ·  依書目線索推薦")
+        awaitTopic("26 本  ·  第 2 / 5 頁  ·  依書目線索推薦")
         assertEquals(6,covers().size)
         assertEquals(0,networkCalls)
     }

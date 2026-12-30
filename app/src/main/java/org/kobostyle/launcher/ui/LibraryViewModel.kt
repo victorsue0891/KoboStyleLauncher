@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.*
 import org.kobostyle.launcher.R
 import org.kobostyle.launcher.data.books.*
 import org.kobostyle.launcher.data.db.*
+import org.kobostyle.launcher.spirits.PagedCatalog
 
 class LibraryViewModel @JvmOverloads constructor(
     application: Application,
@@ -25,31 +26,41 @@ class LibraryViewModel @JvmOverloads constructor(
     val message = MutableStateFlow<Int?>(null)
     private var work: Job? = null
     fun refresh() { viewModelScope.launch { repository.refreshAccess() } }
-    fun add(uris: List<Uri>, tree: Boolean, flags: Int) {
+    private suspend fun scanAndSync(folderUri: String?, index: PagedCatalog?) {
+        // A scan is not complete for the user until the search projection has caught up.
+        repository.scan(folderUri) { progress.value = it.copy(running = true, indexing = !it.running && index != null) }
+        if (index != null) {
+            try { withContext(Dispatchers.IO) { index.sync() } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message.value = R.string.index_update_error }
+        }
+    }
+    fun add(uris: List<Uri>, tree: Boolean, flags: Int, index: PagedCatalog? = null) {
         if (work?.isActive == true) return
         work = viewModelScope.launch {
             progress.value = ScanProgress(running = true)
+            message.value = null
             try {
                 uris.distinct().take(100).forEach { uri ->
                     try { repository.addSource(uri, tree, flags) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { message.value = R.string.temporary_grant }
                 }
-                repository.scan { progress.value = it }
+                scanAndSync(null,index)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { message.value = R.string.source_error }
-            finally { progress.value = progress.value.copy(running = false) }
+            finally { progress.value = progress.value.copy(running = false, indexing = false) }
         }
     }
-    fun scan(folderUri: String? = null) {
+    fun scan(folderUri: String? = null, index: PagedCatalog? = null) {
         if (work?.isActive == true) return
         work = viewModelScope.launch {
             message.value = null
             progress.value = ScanProgress(running = true)
-            try { repository.scan(folderUri) { progress.value = it } }
+            try { scanAndSync(folderUri,index) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message.value = R.string.source_error }
-            finally { progress.value = progress.value.copy(running = false) }
+            finally { progress.value = progress.value.copy(running = false, indexing = false) }
         }
     }
     fun cancel() { work?.cancel(); message.value = R.string.scan_cancelled }

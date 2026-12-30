@@ -10,7 +10,7 @@ import java.util.Locale
 
 data class ShelfCorrection(val query: String, val bookId: String, val included: Boolean)
 data class DiscoveryBook(val id: String, val title: String, val author: String, val category: String,
-    val opened: Long, val tags: List<String>, val subject: String = "") {
+    val opened: Long, val tags: List<String>, val subject: String = "", val alternateNames: String = "") {
     val work = (title + "\n" + author).lowercase(Locale.ROOT)
 }
 data class ShelfGroup(val title: String, val books: List<DiscoveryBook>, val weekly: Boolean = false)
@@ -83,7 +83,10 @@ object Discovery {
         tags.addAll(subjects)
         if (category.isNotBlank()) tags.add(category)
         corrections.forEach { if (it.included) tags.add(it.query) else tags.remove(it.query) }
-        return DiscoveryBook(row.identity, title.take(240), author, category, row.lastOpenedAt, tags.toList(), subject.take(120))
+        val alternate = listOf(row.title.take(240), row.author.take(100), row.displayName.take(500))
+            .filter { it.isNotBlank() && it != title && it != author }.joinToString("\n")
+        return DiscoveryBook(row.identity, title.take(240), author, category, row.lastOpenedAt, tags.toList(), subject.take(120),
+            TopicRules.normalize(alternate))
     }
     suspend fun load(dao: LibraryDao): List<DiscoveryBook> {
         val corrections = dao.discoveryDecisions().groupBy { it.bookId }
@@ -189,7 +192,7 @@ object Discovery {
         val anchors = books.filter { it.title.length >= 2 && q.contains(it.title.lowercase(Locale.ROOT)) }.take(4)
         val simple = listOf("入門","輕鬆","不要太艱深","好懂").any(q::contains)
         return books.mapNotNull { b ->
-            val text = b.work + " " + b.subject.lowercase(Locale.ROOT)
+            val text = b.work + " " + b.subject.lowercase(Locale.ROOT) + " " + b.alternateNames
             val direct = terms.count { text.contains(it) || b.tags.contains(it) }
             val related = b.tags.count { it in themes }
             val similar = anchors.any { it.id != b.id && (it.author.isNotBlank() && b.author == it.author || it.tags.any { tag -> tag in b.tags && tag !in BookFilename.categories }) }
